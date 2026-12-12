@@ -399,7 +399,7 @@ class SchemaConstraintIntegrationTest(
 
         assertTrue(
             stampedRelativeTo(lockReleasedAt, "reservation.received_at < CAST(:instant AS timestamptz)"),
-            "received_at must be the time the request arrived, before the lock wait",
+            "premise of this test: the worker inserted the reservation before the lock was released",
         )
         assertTrue(
             stampedRelativeTo(lockReleasedAt, "outbox_delivery.created_at >= CAST(:instant AS timestamptz)"),

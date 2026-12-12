@@ -268,6 +268,32 @@ class ConcurrentRequestRunnerIntegrationTest(
         }
     }
 
+    /**
+     * Counterexample: when each start() only checks its own task count, the second run is accepted
+     * although both runs together need more connections than the pool can serve, and this test fails.
+     */
+    @Test
+    fun `refuses an overlapping run when both runs together exceed what the pool can serve`() {
+        val firstRunSize = 60
+        val firstRunMayEnd = CountDownLatch(1)
+
+        runner.start(List(firstRunSize) { { firstRunMayEnd.await() } }).use { firstRun ->
+            try {
+                assertFailsWith<IllegalArgumentException> {
+                    runner.start(List(MAX_CONCURRENT_REQUESTS - firstRunSize + 1) { { } }).use { }
+                }
+                val fittingRun = runner.start(List(MAX_CONCURRENT_REQUESTS - firstRunSize) { { } })
+                fittingRun.use { assertTrue(it.await().all { outcome -> outcome.isSuccess }) }
+            } finally {
+                firstRunMayEnd.countDown()
+            }
+            assertTrue(firstRun.await().all { it.isSuccess })
+        }
+
+        // Closing a run gives its capacity back.
+        assertEquals(MAX_CONCURRENT_REQUESTS, runner.runConcurrently(MAX_CONCURRENT_REQUESTS) { it }.size)
+    }
+
     @Test
     fun `refuses an empty task list`() {
         assertFailsWith<IllegalArgumentException> {
