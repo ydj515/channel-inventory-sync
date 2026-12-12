@@ -136,9 +136,11 @@ class ConcurrentRequestRunnerIntegrationTest(
         dataSource.connection.use { lockHolder ->
             lockHolder.autoCommit = false
             lockHolder.executeUpdate(DEDUCT_ONE)
+            val lockHolderPid = lockHolder.queryForString("SELECT pg_backend_pid()").toInt()
 
             runner.start(listOf { jdbcClient.sql(DEDUCT_ONE).update() }).use { running ->
                 lockWaitProbe.awaitWaitingBackends(expected = 1)
+                assertEquals(listOf(listOf(lockHolderPid)), lockWaitProbe.lockWaits().map { it.blockedBy })
                 assertEquals(0, fixture.inventory(DELUXE_DOUBLE, STAY_DATE)?.sold, "neither update is committed yet")
 
                 lockHolder.commit()

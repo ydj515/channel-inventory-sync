@@ -173,6 +173,11 @@ class SchemaConstraintIntegrationTest(
 
     @Test
     fun `reservation status accepts only the three internal states`() {
+        // The whole value list, so that a fourth status added to the CHECK fails here.
+        assertEquals(
+            setOf("CONFIRMED", "CANCELLED", "CANCELLED_BEFORE_CREATE"),
+            valuesAllowedBy("ck_reservation_status"),
+        )
         val reservationId = insertConfirmedReservation(channel = DIRECT, channelReservationId = "R-1")
 
         updateReservation(reservationId, "status = 'CANCELLED'")
@@ -391,6 +396,17 @@ class SchemaConstraintIntegrationTest(
             .query(String::class.java)
             .list()
             .filterNotNull()
+
+    /** String literals in the definition of an `IN (...)` CHECK constraint. */
+    private fun valuesAllowedBy(constraint: String): Set<String> {
+        val definition =
+            jdbcClient
+                .sql("SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = :constraint")
+                .param("constraint", constraint)
+                .query(String::class.java)
+                .single()
+        return Regex("'([^']+)'").findAll(definition).map { it.groupValues[1] }.toSet()
+    }
 
     private fun countRows(table: String): Int =
         jdbcClient
