@@ -224,14 +224,17 @@ Outbox 이벤트 유형은 `OVERBOOKING_DETECTED`이고, 통보형 예약 1건�
 | 거절 시 롤백 | 200 `REJECTED`/`SOLD_OUT`, 키 행·재고 변화·Outbox 없음 |
 | 동시 중복 멱등성 | 200 `CONFIRMED` 5건, 본문 모두 같음 |
 | 생성·취소 동시 도착 | 생성은 `CONFIRMED` 또는 `ALREADY_CANCELLED`, 취소는 `status: CANCELLED`. 최종 상태 취소, 재고 원래 값 |
+| 거절과 취소의 동시 도착 | 생성 200 `REJECTED`/`SOLD_OUT`, 취소 200 `status: CANCELLED`. 재고가 생긴 뒤 같은 키의 생성 200 `REJECTED`/`ALREADY_CANCELLED` |
 | 순차 재전송 멱등성 | 200 `CONFIRMED` 5건, 본문 모두 같음 |
 | 페이로드 불일치 | 409 `PAYLOAD_MISMATCH` |
+| 채널 간 같은 예약번호 | 두 채널의 생성 모두 200 `CONFIRMED`, 한 채널의 취소 200 `status: CANCELLED` |
 | 취소 선도착 | 취소 200 `status: CANCELLED`, 뒤늦은 생성 200 `REJECTED`/`ALREADY_CANCELLED` |
 | 취소 후 늦은 중복 생성 | 200 `REJECTED`/`ALREADY_CANCELLED` |
 | 중복 취소 | 200 `status: CANCELLED` 3건, 본문 모두 같음 |
 | 입력 경계 | 400 `INVALID_STAY_RANGE` 또는 `STAY_TOO_LONG` |
 | 미개방 날짜 (사전 확보형) | 200 `REJECTED`/`INVENTORY_NOT_OPEN` |
 | 미개방 날짜 (통보형) | 200 `CONFIRMED`, 알림 1건(`kind: INVENTORY_NOT_OPEN`) |
+| 연박 감지 알림 1건 | 200 `CONFIRMED`, 알림 1건. `dates[]`는 첫째 날(`kind: OVERSOLD`, `oversoldBy: 1`)과 둘째 날(`kind: INVENTORY_NOT_OPEN`) 두 항목 |
 | 초과 상태의 취소 | 200 `status: CANCELLED`, 스냅샷 `available`은 여전히 0 |
 | 미개방 날짜가 섞인 연박 취소 | 생성 200 `CONFIRMED`, 알림 1건(둘째 날 `kind: INVENTORY_NOT_OPEN`). 취소 200 `status: CANCELLED` |
 | 연박 원자성 | 200 `REJECTED`/`SOLD_OUT`, `failedStayDate`는 둘째 날 |
