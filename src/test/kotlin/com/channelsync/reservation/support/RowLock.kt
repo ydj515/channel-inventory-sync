@@ -133,8 +133,6 @@ class RowLock private constructor(
                 }
             }
 
-        private const val LOCK_NOT_AVAILABLE = "55P03"
-
         private fun acquire(
             dataSource: DataSource,
             lockingSql: String,

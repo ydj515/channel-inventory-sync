@@ -53,15 +53,36 @@ class PreReserveConcurrencyIntegrationTest(
 
     /**
      * 100 creates of different keys leave the start gate together, each on its own connection. The
-     * runner refuses to start when the pool could not serve them all at once, so they contend on the
-     * inventory row instead of queueing at the pool.
+     * runner refuses to start when the pool could not serve them all at once, so they do not queue at
+     * the pool.
+     *
+     * A start gate alone does not prove that they meet on the inventory row: requests that happen to
+     * run one after another give the same totals. So the test holds the row until all 100 wait in
+     * their inventory update, and only then lets them go. An implementation that reads the remainder
+     * before an unconditional update lets every one of them through.
      */
     @Test
     fun `사전 확보형 오버부킹 0건`() {
         val requests = List(REQUESTS) { CreateRequest("D-${"$it".padStart(4, '0')}", DELUXE_DOUBLE, NIGHT, CHECK_OUT) }
 
-        // getOrThrow: a request that timed out or failed to connect fails the test as well.
-        val responses = runner.runConcurrently(REQUESTS) { api.create(DIRECT, requests[it]) }.map { it.getOrThrow() }
+        val (lockHolderPid, waits, responses) =
+            RowLock.onInventory(dataSource, fixture.roomTypeId(DELUXE_DOUBLE), NIGHT).use { lock ->
+                runner.start(requests.map { { api.create(DIRECT, it) } }).use { running ->
+                    val waits =
+                        lock.releaseIfFails {
+                            lockWaitProbe.awaitWaitingBackends(expected = REQUESTS)
+                            lockWaitProbe.lockWaits()
+                        }
+                    lock.release()
+                    // getOrThrow: a request that timed out or failed to connect fails the test as well.
+                    Triple(lock.pid, waits, running.await().map { it.getOrThrow() })
+                }
+            }
+
+        waits.forEach {
+            assertTrue(it.runs("update room_inventory"), "a create should wait in its inventory update: $it")
+        }
+        assertTrue(waits.any { lockHolderPid in it.blockedBy }, "a create should wait for the held row: $waits")
 
         val (confirmed, rejected) =
             requests.zip(responses).partition { (_, response) ->

@@ -8,6 +8,7 @@ import com.channelsync.reservation.support.DatabaseFixture
 import com.channelsync.reservation.support.DeadlockInjector
 import com.channelsync.reservation.support.IntegrationTest
 import com.channelsync.reservation.support.InventoryRow
+import com.channelsync.reservation.support.LOCK_NOT_AVAILABLE
 import com.channelsync.reservation.support.ReservationApi
 import com.channelsync.reservation.support.StayDateRow
 import org.junit.jupiter.api.AfterEach
@@ -33,7 +34,10 @@ private const val SOLD_BEFORE = 2
  * safety net, bounded and outside the transaction boundary. The scenarios never deadlock, so the
  * [DeadlockInjector] raises a real 40P01 inside the application's transaction.
  *
- * - A retry inside the transaction runs into the aborted transaction (25P02) and answers 5xx.
+ * - A retry inside the transaction runs into the aborted transaction (25P02), which carries the
+ *   deadlock as its cause. The update count tells it apart: the failed night is called twice.
+ * - Only deadlocks are retried. Another failure, such as a lock that could not be taken (55P03), is
+ *   answered at once.
  * - A retry that captures the received time again would store a time after the first attempt.
  * - An unbounded retry never answers; one that gives up must leave nothing behind.
  *
@@ -97,6 +101,21 @@ class DeadlockRetryIntegrationTest(
         assertEquals("CANCELLED", fixture.reservation(DIRECT, request.channelReservationId)?.status)
         STAY.forEach { assertEquals(InventoryRow(TOTAL, SOLD_BEFORE, 2), fixture.inventory(DELUXE_DOUBLE, it)) }
         assertEquals(STAY.size * 2 * fixture.channelCodes().size, fixture.snapshots().size)
+    }
+
+    @Test
+    fun `does not retry a failure that is not a deadlock`() {
+        injector.arm(failures = 1, sqlState = LOCK_NOT_AVAILABLE)
+        val retriesBefore = deadlockRetry.retries
+
+        val response = api.create(DIRECT, request)
+
+        assertTrue(response.status in SERVER_ERRORS, "expected a server error, got $response")
+        assertEquals(1, injector.inventoryCalls, "a single attempt")
+        assertEquals(0, deadlockRetry.retries - retriesBefore, "retries counted")
+        assertNull(fixture.reservation(DIRECT, request.channelReservationId))
+        STAY.forEach { assertEquals(InventoryRow(TOTAL, SOLD_BEFORE, 0), fixture.inventory(DELUXE_DOUBLE, it)) }
+        assertEquals(0, fixture.outboxRowCount())
     }
 
     @Test

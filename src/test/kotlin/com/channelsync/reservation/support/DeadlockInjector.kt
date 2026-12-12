@@ -11,7 +11,8 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 /**
- * Makes inventory updates of the application fail with a deadlock (SQLState 40P01) on demand.
+ * Makes inventory updates of the application fail with a deadlock (SQLState 40P01) on demand, or with
+ * another SQLState to check that only deadlocks are retried.
  *
  * The scenarios never deadlock, since every write path locks rows in the same order (rule 3), so the
  * retry that rule 3 keeps as a safety net is tested with this stand-in. The failure is raised by the
@@ -29,6 +30,9 @@ class DeadlockInjector(
     private val calls = AtomicInteger()
     private val firstFailure = AtomicReference<Instant?>()
 
+    @Volatile
+    private var injectedState = DEADLOCK_DETECTED
+
     /** Inventory updates that reached the ledger, failed or not, since the last [arm]. */
     val inventoryCalls: Int
         get() = calls.get()
@@ -37,10 +41,15 @@ class DeadlockInjector(
     val firstFailureAt: Instant?
         get() = firstFailure.get()
 
-    /** Fails the next [failures] inventory updates. [Int.MAX_VALUE] fails every one. */
-    fun arm(failures: Int) {
+    /** Fails the next [failures] inventory updates with [sqlState]. [Int.MAX_VALUE] fails every one. */
+    fun arm(
+        failures: Int,
+        sqlState: String = DEADLOCK_DETECTED,
+    ) {
+        require(SQL_STATE.matches(sqlState)) { "Not a SQLState: $sqlState" }
         calls.set(0)
         firstFailure.set(null)
+        injectedState = sqlState
         failuresLeft.set(failures)
     }
 
@@ -51,11 +60,18 @@ class DeadlockInjector(
         if (failuresLeft.getAndUpdate { if (it > 0) it - 1 else 0 } > 0) {
             firstFailure.compareAndSet(null, Instant.now())
             jdbcClient
-                .sql("DO $$ BEGIN RAISE EXCEPTION 'injected deadlock' USING ERRCODE = '40P01'; END $$")
+                .sql("DO $$ BEGIN RAISE EXCEPTION 'injected failure' USING ERRCODE = '$injectedState'; END $$")
                 .update()
         }
     }
 }
+
+const val DEADLOCK_DETECTED = "40P01"
+
+/** FOR UPDATE NOWAIT or lock_timeout gave up: a lock failure that is not a deadlock. */
+const val LOCK_NOT_AVAILABLE = "55P03"
+
+private val SQL_STATE = Regex("[0-9A-Z]{5}")
 
 /** Routes every inventory update of the application through the [DeadlockInjector]. */
 class DeadlockInjectingPostProcessor(
