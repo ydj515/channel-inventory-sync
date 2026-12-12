@@ -14,7 +14,17 @@ data class LockWait(
     val waitEvent: String,
     val blockedBy: List<Int>,
     val query: String,
-)
+) {
+    /**
+     * Whether the waiting statement contains [fragment], ignoring case and line breaks.
+     *
+     * Scenario tests do not know how the application formats its SQL, only which statement a request
+     * should wait in, e.g. `insert into reservation` or `update room_inventory`.
+     */
+    fun runs(fragment: String): Boolean = query.lowercase().replace(WHITESPACE, " ").contains(fragment.lowercase())
+}
+
+private val WHITESPACE = Regex("\\s+")
 
 /**
  * Observes which database sessions are waiting for a lock.

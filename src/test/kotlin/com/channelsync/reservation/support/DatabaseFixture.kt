@@ -35,6 +35,32 @@ data class InventoryRow(
         get() = total - sold
 }
 
+/** A reservation row as stored. Room info and hash are `null` on a cancel that arrived first. */
+data class StoredReservation(
+    val status: String,
+    val roomTypeCode: String?,
+    val checkIn: LocalDate?,
+    val checkOut: LocalDate?,
+    val payloadHash: String?,
+)
+
+/** One stay date of a reservation and whether the inventory of that date was deducted. */
+data class StayDateRow(
+    val stayDate: LocalDate,
+    val deducted: Boolean,
+    val inventoryVersion: Long?,
+)
+
+/** One channel snapshot delivery row of the outbox. */
+data class SnapshotRow(
+    val targetChannel: String,
+    val roomTypeCode: String,
+    val stayDate: LocalDate,
+    val available: Int,
+    val version: Long,
+    val status: String,
+)
+
 /**
  * Seeds the reference data every scenario starts from and opens inventory per test.
  *
@@ -110,6 +136,99 @@ class DatabaseFixture(
             .query { rs, _ -> InventoryRow(rs.getInt("total"), rs.getInt("sold"), rs.getLong("version")) }
             .optional()
             .orElse(null)
+
+    /** Returns the reservation stored under the key, or `null` when there is none. */
+    fun reservation(
+        channel: String,
+        channelReservationId: String,
+    ): StoredReservation? =
+        jdbcClient
+            .sql(
+                """
+                SELECT r.status, rt.code AS room_type_code, r.check_in, r.check_out, r.payload_hash
+                  FROM reservation r
+                  LEFT JOIN room_type rt ON rt.id = r.room_type_id
+                 WHERE r.channel = :channel AND r.channel_reservation_id = :channelReservationId
+                """.trimIndent(),
+            ).param("channel", channel)
+            .param("channelReservationId", channelReservationId)
+            .query { rs, _ ->
+                StoredReservation(
+                    status = rs.getString("status"),
+                    roomTypeCode = rs.getString("room_type_code"),
+                    checkIn = rs.getObject("check_in", LocalDate::class.java),
+                    checkOut = rs.getObject("check_out", LocalDate::class.java),
+                    payloadHash = rs.getString("payload_hash"),
+                )
+            }.optional()
+            .orElse(null)
+
+    fun reservationCount(): Int =
+        jdbcClient
+            .sql("SELECT count(*) FROM reservation")
+            .query(Int::class.java)
+            .single()
+
+    /** Stay dates of the reservation stored under the key, in date order. */
+    fun stayDates(
+        channel: String,
+        channelReservationId: String,
+    ): List<StayDateRow> =
+        jdbcClient
+            .sql(
+                """
+                SELECT d.stay_date, d.deducted, d.inventory_version
+                  FROM reservation_stay_date d
+                  JOIN reservation r ON r.id = d.reservation_id
+                 WHERE r.channel = :channel AND r.channel_reservation_id = :channelReservationId
+                 ORDER BY d.stay_date
+                """.trimIndent(),
+            ).param("channel", channel)
+            .param("channelReservationId", channelReservationId)
+            .query { rs, _ ->
+                StayDateRow(
+                    stayDate = rs.getObject("stay_date", LocalDate::class.java),
+                    deducted = rs.getBoolean("deducted"),
+                    inventoryVersion = rs.getObject("inventory_version", Long::class.javaObjectType),
+                )
+            }.list()
+
+    /** Channel snapshot rows of the outbox, in the order they were written. */
+    fun snapshots(): List<SnapshotRow> =
+        jdbcClient
+            .sql(
+                """
+                SELECT o.target_channel, rt.code AS room_type_code, o.stay_date, o.available, o.version, o.status
+                  FROM outbox_delivery o
+                  JOIN room_type rt ON rt.id = o.room_type_id
+                 WHERE o.event_type = 'INVENTORY_SNAPSHOT'
+                 ORDER BY o.id
+                """.trimIndent(),
+            ).query { rs, _ ->
+                SnapshotRow(
+                    targetChannel = rs.getString("target_channel"),
+                    roomTypeCode = rs.getString("room_type_code"),
+                    stayDate = rs.getObject("stay_date", LocalDate::class.java),
+                    available = rs.getInt("available"),
+                    version = rs.getLong("version"),
+                    status = rs.getString("status"),
+                )
+            }.list()
+
+    /** All outbox rows, snapshots and ops alerts alike. */
+    fun outboxRowCount(): Int =
+        jdbcClient
+            .sql("SELECT count(*) FROM outbox_delivery")
+            .query(Int::class.java)
+            .single()
+
+    /** Codes of every registered channel: each one receives a snapshot of every inventory change. */
+    fun channelCodes(): Set<String> =
+        jdbcClient
+            .sql("SELECT code FROM channel")
+            .query { rs, _ -> rs.getString("code") }
+            .list()
+            .toSet()
 
     fun roomTypeId(code: String): Long =
         jdbcClient
