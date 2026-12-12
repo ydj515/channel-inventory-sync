@@ -5,11 +5,15 @@ import java.time.Duration
 
 private val DEFAULT_PROBE_TIMEOUT: Duration = Duration.ofSeconds(10)
 
-/** A session that waits for a lock, and the sessions that hold or precede it on that lock. */
+/**
+ * A session that waits for a lock: the statement it is executing and the sessions that hold or
+ * precede it on that lock.
+ */
 data class LockWait(
     val pid: Int,
     val waitEvent: String,
     val blockedBy: List<Int>,
+    val query: String,
 )
 
 /**
@@ -35,17 +39,20 @@ class LockWaitProbe(
             .single()
 
     /**
-     * Waiting sessions of the test database with the sessions blocking each of them, ordered by pid.
+     * Waiting sessions of the test database, ordered by pid.
      *
-     * The count alone cannot tell which lock a request reached. A scenario that expects "the create
-     * waits on the inventory row, the cancel waits on the key row" asserts it through [LockWait.blockedBy]:
-     * the create is blocked by the lock holder, the cancel by the create.
+     * Neither the count nor [LockWait.blockedBy] tells which lock a request reached: a cancel that
+     * wrongly queues on the inventory row behind a create is blocked by that create, exactly like a
+     * cancel that waits on the create's key row. A scenario that expects "the create waits on the
+     * inventory row, the cancel waits on the key row" therefore asserts [LockWait.query] as well:
+     * the create is blocked by the lock holder inside its inventory UPDATE, the cancel is blocked by
+     * the create inside its key INSERT.
      */
     fun lockWaits(): List<LockWait> =
         jdbcClient
             .sql(
                 """
-                SELECT pid, wait_event, array_to_string(pg_blocking_pids(pid), ',') AS blocked_by
+                SELECT pid, wait_event, query, array_to_string(pg_blocking_pids(pid), ',') AS blocked_by
                   FROM pg_stat_activity
                  WHERE datname = current_database() AND wait_event_type = 'Lock'
                  ORDER BY pid
@@ -60,6 +67,7 @@ class LockWaitProbe(
                             .split(',')
                             .filter { it.isNotEmpty() }
                             .map { it.toInt() },
+                    query = rs.getString("query"),
                 )
             }.list()
 

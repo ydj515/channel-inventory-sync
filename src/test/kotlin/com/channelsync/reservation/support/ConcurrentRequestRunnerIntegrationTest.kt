@@ -15,6 +15,7 @@ import java.util.concurrent.CyclicBarrier
 import java.util.concurrent.ThreadFactory
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicInteger
 import javax.sql.DataSource
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -76,15 +77,7 @@ class ConcurrentRequestRunnerIntegrationTest(
         val taskCount = 5
         val lastWorkerMayProceed = CountDownLatch(1)
         val workers = CopyOnWriteArrayList<Thread>()
-        val holdingLastWorker =
-            ThreadFactory { work ->
-                val isLastWorker = workers.size == taskCount - 1
-                Thread {
-                    if (isLastWorker) lastWorkerMayProceed.await()
-                    work.run()
-                }.also { workers += it }
-            }
-        val gatedRunner = ConcurrentRequestRunner(dataSource.unwrap(HikariDataSource::class.java), holdingLastWorker)
+        val gatedRunner = runnerHoldingLastWorker(taskCount, workers, lastWorkerMayProceed)
         val requestStarted = CountDownLatch(1)
 
         val run =
@@ -107,6 +100,75 @@ class ConcurrentRequestRunnerIntegrationTest(
 
         val results = run.get(RUN_TIMEOUT_SECONDS, TimeUnit.SECONDS)
         assertEquals(List(taskCount) { it }, results.map { it.getOrThrow() })
+    }
+
+    /**
+     * Counterexample: when start() cleans up only on a timeout, the interrupt leaves it without a
+     * handle while the first workers stay parked at a gate that never opens, and this test fails.
+     */
+    @Test
+    fun `interrupted start stops the workers that already wait at the start gate`() {
+        val taskCount = 5
+        val lastWorkerMayProceed = CountDownLatch(1)
+        val workers = CopyOnWriteArrayList<Thread>()
+        val gatedRunner = runnerHoldingLastWorker(taskCount, workers, lastWorkerMayProceed)
+        val requestsStarted = AtomicInteger()
+        val outcome = CompletableFuture<Result<Unit>>()
+        val caller =
+            Thread {
+                outcome.complete(
+                    runCatching {
+                        gatedRunner.start(List(taskCount) { { requestsStarted.incrementAndGet() } }).use { }
+                    },
+                )
+            }
+
+        caller.start()
+        try {
+            awaitUntil(THREAD_STATE_TIMEOUT, { "workers did not park: ${workers.map { it.state }}" }) {
+                workers.size == taskCount && workers.all { it.state == Thread.State.WAITING }
+            }
+            caller.interrupt()
+            // The last worker is still held by this test, so only the cleanup of start() can end the others.
+            awaitUntil(THREAD_STATE_TIMEOUT, { "workers at the gate survived: ${workers.map { it.state }}" }) {
+                workers.dropLast(1).all { it.state == Thread.State.TERMINATED }
+            }
+        } finally {
+            lastWorkerMayProceed.countDown()
+        }
+
+        assertIs<InterruptedException>(outcome.get(RUN_TIMEOUT_SECONDS, TimeUnit.SECONDS).exceptionOrNull())
+        awaitUntil(THREAD_STATE_TIMEOUT, { "a worker survived: ${workers.map { it.state }}" }) {
+            workers.all { it.state == Thread.State.TERMINATED }
+        }
+        assertEquals(0, requestsStarted.get(), "a request ran although the start was interrupted")
+    }
+
+    /**
+     * Counterexample: without the cleanup, the two workers created before the failure stay parked at
+     * the start gate, and this test fails.
+     */
+    @Test
+    fun `start that fails while creating workers stops the workers it already created`() {
+        val workers = CopyOnWriteArrayList<Thread>()
+        val failingOnThirdWorker =
+            ThreadFactory { work ->
+                check(workers.size < 2) { "no thread for the third worker" }
+                Thread(work).also {
+                    it.isDaemon = true
+                    workers += it
+                }
+            }
+        val pool = dataSource.unwrap(HikariDataSource::class.java)
+        val failingRunner = ConcurrentRequestRunner(pool, failingOnThirdWorker)
+
+        val failure = assertFailsWith<IllegalStateException> { failingRunner.start(List(3) { { } }).use { } }
+
+        assertEquals("no thread for the third worker", failure.message)
+        assertEquals(2, workers.size)
+        awaitUntil(THREAD_STATE_TIMEOUT, { "a worker survived: ${workers.map { it.state }}" }) {
+            workers.all { it.state == Thread.State.TERMINATED }
+        }
     }
 
     @Test
@@ -211,5 +273,25 @@ class ConcurrentRequestRunnerIntegrationTest(
         assertFailsWith<IllegalArgumentException> {
             runner.runConcurrently(emptyList<() -> Unit>())
         }
+    }
+
+    /** A runner whose last worker thread stays parked until [lastWorkerMayProceed] opens. */
+    private fun runnerHoldingLastWorker(
+        taskCount: Int,
+        workers: MutableList<Thread>,
+        lastWorkerMayProceed: CountDownLatch,
+    ): ConcurrentRequestRunner {
+        val holdingLastWorker =
+            ThreadFactory { work ->
+                val isLastWorker = workers.size == taskCount - 1
+                Thread {
+                    if (isLastWorker) lastWorkerMayProceed.await()
+                    work.run()
+                }.also {
+                    it.isDaemon = true
+                    workers += it
+                }
+            }
+        return ConcurrentRequestRunner(dataSource.unwrap(HikariDataSource::class.java), holdingLastWorker)
     }
 }

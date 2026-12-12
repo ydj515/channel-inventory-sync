@@ -67,7 +67,12 @@ class ConcurrentRequestRunner(
      * that it waits on the lock held by the test, then release the lock and [RunningRequests.await].
      * The caller must close the returned handle, normally with `use`.
      *
+     * When no handle is returned (a worker thread could not be created, the workers did not reach the
+     * gate in time, or the calling thread was interrupted), the workers created so far are stopped
+     * before the failure is thrown. Nobody else could stop them: they wait at a gate that never opens.
+     *
      * @throws IllegalArgumentException when [tasks] is empty or larger than [maxConcurrency]
+     * @throws IllegalStateException when the workers do not reach the start gate within [timeout]
      */
     fun <T> start(
         tasks: List<() -> T>,
@@ -83,23 +88,27 @@ class ConcurrentRequestRunner(
         val ready = CountDownLatch(tasks.size)
         val startGate = CountDownLatch(1)
         val executor = Executors.newFixedThreadPool(tasks.size, threadFactory)
-        val futures =
-            tasks.map { task ->
-                executor.submit(
-                    Callable {
-                        ready.countDown()
-                        startGate.await()
-                        runCatching(task)
-                    },
-                )
+        var started = false
+        try {
+            val futures =
+                tasks.map { task ->
+                    executor.submit(
+                        Callable {
+                            ready.countDown()
+                            startGate.await()
+                            runCatching(task)
+                        },
+                    )
+                }
+            check(ready.await(remainingNanos(deadline), TimeUnit.NANOSECONDS)) {
+                "Worker threads did not reach the start gate in time"
             }
-        val running = RunningRequests(executor, futures, deadline)
-        if (!ready.await(remainingNanos(deadline), TimeUnit.NANOSECONDS)) {
-            running.close()
-            error("Worker threads did not reach the start gate in time")
+            startGate.countDown()
+            started = true
+            return RunningRequests(executor, futures, deadline)
+        } finally {
+            if (!started) stopAndAwaitWorkers(executor)
         }
-        startGate.countDown()
-        return running
     }
 
     private fun awaitIdleConnections(
@@ -136,10 +145,14 @@ class RunningRequests<T> internal constructor(
      * @throws IllegalStateException when a worker is still running after the grace period
      */
     override fun close() {
-        executor.shutdownNow()
-        check(executor.awaitTermination(TERMINATION_GRACE.toNanos(), TimeUnit.NANOSECONDS)) {
-            "Workers are still running after the run ended; their transactions can leak into the next test"
-        }
+        stopAndAwaitWorkers(executor)
+    }
+}
+
+private fun stopAndAwaitWorkers(executor: ExecutorService) {
+    executor.shutdownNow()
+    check(executor.awaitTermination(TERMINATION_GRACE.toNanos(), TimeUnit.NANOSECONDS)) {
+        "Workers are still running after the run ended; their transactions can leak into the next test"
     }
 }
 

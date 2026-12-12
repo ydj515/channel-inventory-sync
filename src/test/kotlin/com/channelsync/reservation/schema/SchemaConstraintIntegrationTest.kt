@@ -135,8 +135,8 @@ class SchemaConstraintIntegrationTest(
         jdbcClient
             .sql(
                 """
-                INSERT INTO reservation (channel, channel_reservation_id, status)
-                VALUES (:channel, 'R-1', 'CANCELLED_BEFORE_CREATE')
+                INSERT INTO reservation (channel, channel_reservation_id, status, received_at)
+                VALUES (:channel, 'R-1', 'CANCELLED_BEFORE_CREATE', clock_timestamp())
                 """.trimIndent(),
             ).param("channel", DIRECT)
             .update()
@@ -161,8 +161,8 @@ class SchemaConstraintIntegrationTest(
                 jdbcClient
                     .sql(
                         """
-                        INSERT INTO reservation (channel, channel_reservation_id, status)
-                        VALUES (:channel, 'R-1', :status)
+                        INSERT INTO reservation (channel, channel_reservation_id, status, received_at)
+                        VALUES (:channel, 'R-1', :status, clock_timestamp())
                         """.trimIndent(),
                     ).param("channel", DIRECT)
                     .param("status", status)
@@ -195,11 +195,48 @@ class SchemaConstraintIntegrationTest(
         }
     }
 
+    /**
+     * received_at is the time the request entered the application. A column default would be the
+     * transaction start, which is later by the time the request waited for a connection.
+     * Counterexample: with DEFAULT now() the insert without received_at succeeds.
+     */
     @Test
-    fun `reservation records the received time and keeps the overbooking mark with its detection time`() {
+    fun `reservation stores the receipt time it is given and has no default for it`() {
+        assertViolates("received_at") {
+            jdbcClient
+                .sql(
+                    """
+                    INSERT INTO reservation (channel, channel_reservation_id, status)
+                    VALUES (:channel, 'R-1', 'CANCELLED_BEFORE_CREATE')
+                    """.trimIndent(),
+                ).param("channel", DIRECT)
+                .update()
+        }
+
+        val receivedBeforeTransaction = "2026-12-24T10:00:00+09:00"
+        jdbcClient
+            .sql(
+                """
+                INSERT INTO reservation (channel, channel_reservation_id, status, received_at)
+                VALUES (:channel, 'R-1', 'CANCELLED_BEFORE_CREATE', CAST(:receivedAt AS timestamptz))
+                """.trimIndent(),
+            ).param("channel", DIRECT)
+            .param("receivedAt", receivedBeforeTransaction)
+            .update()
+
+        val storedAsGiven =
+            jdbcClient
+                .sql("SELECT received_at = CAST(:receivedAt AS timestamptz) FROM reservation")
+                .param("receivedAt", receivedBeforeTransaction)
+                .query(Boolean::class.java)
+                .single()
+        assertTrue(storedAsGiven, "received_at must be the given receipt time, not the transaction start")
+    }
+
+    @Test
+    fun `reservation keeps the overbooking mark with its detection time`() {
         val reservationId = insertConfirmedReservation(channel = OTA_A, channelReservationId = "R-1")
 
-        assertTrue(hasTimestamp(reservationId, "received_at"))
         assertFalse(hasTimestamp(reservationId, "detected_at"))
         assertViolates("ck_reservation_detection") {
             updateReservation(reservationId, "overbooked = TRUE")
@@ -422,8 +459,10 @@ class SchemaConstraintIntegrationTest(
             .sql(
                 """
                 INSERT INTO reservation
-                    (channel, channel_reservation_id, status, payload_hash, room_type_id, check_in, check_out)
-                VALUES (:channel, :channelReservationId, 'CONFIRMED', :payloadHash, :roomTypeId, :checkIn, :checkOut)
+                    (channel, channel_reservation_id, status, payload_hash, room_type_id, check_in, check_out,
+                     received_at)
+                VALUES (:channel, :channelReservationId, 'CONFIRMED', :payloadHash, :roomTypeId, :checkIn, :checkOut,
+                        clock_timestamp())
                 RETURNING id
                 """.trimIndent(),
             ).param("channel", channel)
@@ -444,8 +483,10 @@ class SchemaConstraintIntegrationTest(
             .sql(
                 """
                 INSERT INTO reservation
-                    (channel, channel_reservation_id, status, payload_hash, room_type_id, check_in, check_out)
-                VALUES (:channel, :channelReservationId, 'CONFIRMED', :payloadHash, :roomTypeId, :checkIn, :checkOut)
+                    (channel, channel_reservation_id, status, payload_hash, room_type_id, check_in, check_out,
+                     received_at)
+                VALUES (:channel, :channelReservationId, 'CONFIRMED', :payloadHash, :roomTypeId, :checkIn, :checkOut,
+                        clock_timestamp())
                 ON CONFLICT (channel, channel_reservation_id) DO NOTHING
                 """.trimIndent(),
             ).param("channel", channel)
@@ -539,9 +580,10 @@ class SchemaConstraintIntegrationTest(
                 connection.queryForString(
                     """
                     INSERT INTO reservation
-                        (channel, channel_reservation_id, status, payload_hash, room_type_id, check_in, check_out)
+                        (channel, channel_reservation_id, status, payload_hash, room_type_id, check_in, check_out,
+                         received_at)
                     VALUES ('$OTA_A', 'R-1', 'CONFIRMED', '$PAYLOAD_HASH', ${fixture.roomTypeId(DELUXE_DOUBLE)},
-                            DATE '$CHECK_IN', DATE '$CHECK_OUT')
+                            DATE '$CHECK_IN', DATE '$CHECK_OUT', clock_timestamp())
                     RETURNING id
                     """.trimIndent(),
                 )

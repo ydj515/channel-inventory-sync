@@ -59,10 +59,13 @@ CREATE TABLE reservation (
     check_out              DATE,
     -- Overbooking is a mark next to the status, not a status of its own. Internal only (rule 11).
     overbooked             BOOLEAN      NOT NULL DEFAULT FALSE,
-    -- now() is the transaction start, i.e. when the request was received, before any lock wait.
-    received_at            TIMESTAMPTZ  NOT NULL DEFAULT now(),
-    -- Written with clock_timestamp() at detection. now() would repeat received_at and hide the time
-    -- the request spent waiting for inventory row locks.
+    -- When the request entered the application: captured once, before the request waits for a
+    -- connection, and passed by the entry INSERT. A retry after a deadlock passes the same value.
+    -- No default on purpose: now() is the transaction start, so the time spent waiting for a
+    -- connection would be missing from the detection delay.
+    received_at            TIMESTAMPTZ  NOT NULL,
+    -- Written with clock_timestamp() at detection. now() is the transaction start and would hide the
+    -- time the request spent waiting for inventory row locks.
     detected_at            TIMESTAMPTZ,
     -- Rule 1: conflict target of the entry INSERT ... ON CONFLICT DO NOTHING.
     CONSTRAINT uq_reservation_channel_key UNIQUE (channel, channel_reservation_id),
