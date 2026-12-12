@@ -49,7 +49,7 @@ RFC 9457 Problem Details 형식에 `code` 필드를 더합니다.
 
 | `code` | 상태 | 조건 |
 | --- | --- | --- |
-| `VALIDATION_FAILED` | 400 | 필수 필드 누락, 형식 오류, `channelReservationId`가 100자를 넘음 |
+| `VALIDATION_FAILED` | 400 | 필수 필드 누락, 형식 오류, `channelReservationId`가 100자를 넘거나 허용하지 않는 문자를 포함 |
 | `INVALID_STAY_RANGE` | 400 | `checkIn >= checkOut` (0박 이하) |
 | `STAY_TOO_LONG` | 400 | 숙박일 수가 `reservation.max-nights`(기본 30)를 넘음 |
 | `UNKNOWN_ROOM_TYPE` | 400 | 등록되지 않은 `roomTypeCode` |
@@ -74,7 +74,7 @@ POST /api/v1/channels/{channelCode}/reservations
 ```
 
 - 멱등키는 (`channelCode`, `channelReservationId`)입니다.
-- `channelReservationId`는 1자 이상 100자 이하입니다. 넘으면 400 `VALIDATION_FAILED`이고, 취소의 경로 변수에도 같은 제한을 둡니다. 저장 컬럼이 `VARCHAR(100)`이라 검증하지 않으면 DB 오류로 5xx가 됩니다.
+- `channelReservationId`는 영문자(`A-Z`, `a-z`), 숫자, `-`, `_`로만 이루어진 1자 이상 100자 이하의 문자열입니다. 벗어나면 400 `VALIDATION_FAILED`이고, 취소의 경로 변수에도 같은 제한을 둡니다. 길이는 저장 컬럼 `VARCHAR(100)`에서 왔고, 검증하지 않으면 DB 오류로 5xx가 됩니다. 문자는 취소의 경로 변수로 그대로 보낼 수 있는 것으로 제한합니다. `/`는 경로를 나누고 인코딩한 `%2F`는 서버가 거절하며, `.`과 `..`는 경로 정규화로 바뀌므로, 이런 예약번호를 받으면 확정은 되지만 취소할 수 없게 됩니다. 다른 문자를 쓰는 채널은 채널 쪽 연동에서 변환해 보냅니다. 허용 문자가 모두 1바이트라 길이를 어떤 단위로 세도 같습니다.
 - 페이로드 해시는 `roomTypeCode`, `checkIn`, `checkOut`을 정규화한 문자열의 SHA-256입니다. 409 판정에만 씁니다.
 - 채널 유형(사전 확보형, 통보형)은 요청이 아니라 채널 설정에서 읽습니다.
 
@@ -232,7 +232,7 @@ Outbox 이벤트 유형은 `OVERBOOKING_DETECTED`이고, 통보형 예약 1건�
 | 취소 선도착 | 취소 200 `status: CANCELLED`, 뒤늦은 생성 200 `REJECTED`/`ALREADY_CANCELLED` |
 | 취소 후 늦은 중복 생성 | 200 `REJECTED`/`ALREADY_CANCELLED` |
 | 중복 취소 | 200 `status: CANCELLED` 3건, 본문 모두 같음 |
-| 입력 경계 | 400 `INVALID_STAY_RANGE`, `STAY_TOO_LONG` 또는 `VALIDATION_FAILED`(100자를 넘는 채널 예약번호) |
+| 입력 경계 | 400 `INVALID_STAY_RANGE`, `STAY_TOO_LONG` 또는 `VALIDATION_FAILED`(100자를 넘거나 허용하지 않는 문자가 든 채널 예약번호) |
 | 미개방 날짜 (사전 확보형) | 200 `REJECTED`/`INVENTORY_NOT_OPEN` |
 | 미개방 날짜 (통보형) | 200 `CONFIRMED`, 알림 1건(`kind: INVENTORY_NOT_OPEN`) |
 | 연박 감지 알림 1건 | 200 `CONFIRMED`, 알림 1건. `dates[]`는 첫째 날(`kind: OVERSOLD`, `oversoldBy: 1`)과 둘째 날(`kind: INVENTORY_NOT_OPEN`) 두 항목 |

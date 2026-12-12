@@ -11,6 +11,8 @@ import java.time.LocalDate
 
 private val JSON: JsonMapper = JsonMapper.shared()
 private val CONNECT_TIMEOUT: Duration = Duration.ofSeconds(5)
+private val UNRESERVED: Set<Char> = (('A'..'Z') + ('a'..'z') + ('0'..'9')).toSet() + "-._~".toSet()
+private const val BYTE_MASK = 0xFF
 
 /** Longer than the statement timeout, so that a request stuck on a lock ends in the application first. */
 private val REQUEST_TIMEOUT: Duration = Duration.ofSeconds(TEST_STATEMENT_TIMEOUT_SECONDS + 10L)
@@ -96,9 +98,13 @@ class ReservationApi(
         return ApiResponse(response.statusCode(), body)
     }
 
-    /** Test values are plain codes; anything that would need URL encoding is a mistake in the test. */
-    private fun pathSegment(value: String): String {
-        require(value.all { it.isLetterOrDigit() || it == '-' || it == '_' }) { "Not a plain path segment: $value" }
-        return value
-    }
+    /**
+     * Percent-encodes [value] as one path segment (RFC 3986): every UTF-8 byte outside the unreserved
+     * characters is escaped, `/` included, so a test can send values the API must refuse.
+     */
+    private fun pathSegment(value: String): String =
+        value.toByteArray(Charsets.UTF_8).joinToString("") { byte ->
+            val char = byte.toInt().toChar()
+            if (byte >= 0 && char in UNRESERVED) char.toString() else "%%%02X".format(byte.toInt() and BYTE_MASK)
+        }
 }

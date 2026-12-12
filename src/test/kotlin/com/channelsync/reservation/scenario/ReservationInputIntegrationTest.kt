@@ -23,6 +23,16 @@ private const val MAX_NIGHTS = 30L
 /** Length of `channel_reservation_id` (VARCHAR(100)), the limit docs/api-contract.md sets for the API. */
 private const val MAX_RESERVATION_ID_LENGTH = 100
 
+/**
+ * Reservation numbers with a character outside letters, digits, `-` and `_` (docs/api-contract.md).
+ * `/` cannot reach a cancel at all, `.` and `~` could, and the Hangul one checks that "letter" means an
+ * ASCII letter. Each is refused on create, so that no reservation is confirmed that cannot be cancelled.
+ */
+private val IDS_WITH_REFUSED_CHARACTERS = listOf("OTA/123", "D.0001", "D~0001", "D 0001", "예약-0001")
+
+/** The ids above that a cancel can carry in its path; an encoded `/` is refused by the server itself. */
+private val CANCEL_IDS_WITH_REFUSED_CHARACTERS = IDS_WITH_REFUSED_CHARACTERS - "OTA/123"
+
 private const val TOTAL = 10
 
 /** Every night a request in this class could ask for is open, so a refusal is never about inventory. */
@@ -52,7 +62,8 @@ class ReservationInputIntegrationTest(
     @Test
     fun `입력 경계`() {
         val night = CreateRequest("D-0001", DELUXE_DOUBLE, FIRST_NIGHT, FIRST_NIGHT.plusDays(1))
-        val longestId = "D".padEnd(MAX_RESERVATION_ID_LENGTH, '9')
+        // Every allowed kind of character, at the longest allowed length.
+        val longestId = "OTA_b-".padEnd(MAX_RESERVATION_ID_LENGTH, '9')
         val tooLongId = longestId + "9"
 
         assertProblem(400, "INVALID_STAY_RANGE", api.create(DIRECT, night.copy(checkOut = FIRST_NIGHT)))
@@ -64,6 +75,10 @@ class ReservationInputIntegrationTest(
         )
         assertProblem(400, "VALIDATION_FAILED", api.create(DIRECT, night.copy(channelReservationId = tooLongId)))
         assertProblem(400, "VALIDATION_FAILED", api.cancel(DIRECT, tooLongId))
+        IDS_WITH_REFUSED_CHARACTERS.forEach {
+            assertProblem(400, "VALIDATION_FAILED", api.create(DIRECT, night.copy(channelReservationId = it)))
+        }
+        CANCEL_IDS_WITH_REFUSED_CHARACTERS.forEach { assertProblem(400, "VALIDATION_FAILED", api.cancel(DIRECT, it)) }
         assertNothingStored()
 
         val longestStay = night.copy(channelReservationId = "D-0002", checkOut = FIRST_NIGHT.plusDays(MAX_NIGHTS))
