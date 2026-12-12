@@ -87,6 +87,20 @@ class ReservationApi(
                 ).POST(HttpRequest.BodyPublishers.noBody()),
         )
 
+    /**
+     * Sends a cancel whose reservation number segment is put into the path as written, without
+     * encoding, for segments such as `D-0001;x=1` that a client could send.
+     */
+    fun cancelWithRawSegment(
+        channelCode: String,
+        rawSegment: String,
+    ): ApiResponse =
+        send(
+            HttpRequest
+                .newBuilder(channels.resolve("${pathSegment(channelCode)}/reservations/$rawSegment/cancel"))
+                .POST(HttpRequest.BodyPublishers.noBody()),
+        )
+
     private fun send(request: HttpRequest.Builder): ApiResponse {
         val response = client.send(request.timeout(REQUEST_TIMEOUT).build(), HttpResponse.BodyHandlers.ofString())
         val text = response.body()

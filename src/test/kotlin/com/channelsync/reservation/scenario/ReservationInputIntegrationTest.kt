@@ -120,6 +120,28 @@ class ReservationInputIntegrationTest(
         assertNothingStored()
     }
 
+    /**
+     * Not a scenario of docs/scenarios.md. A literal `;` starts path parameters, which the framework
+     * strips before binding the path variable: `D-0001;x=1` would cancel `D-0001`. The number has a
+     * character outside the allowed set, so it is refused like any other such number, and neither the
+     * existing reservation nor an unknown key is touched.
+     */
+    @Test
+    fun `refuses a cancel whose reservation number segment carries path parameters`() {
+        val confirmed = CreateRequest("D-0001", DELUXE_DOUBLE, FIRST_NIGHT, SECOND_NIGHT)
+        assertOk(confirmedBody(DIRECT, confirmed), api.create(DIRECT, confirmed))
+        val inventory = fixture.inventory(DELUXE_DOUBLE, FIRST_NIGHT)
+        val outboxRows = fixture.outboxRowCount()
+
+        assertProblem(400, "VALIDATION_FAILED", api.cancelWithRawSegment(DIRECT, "D-0001;x=1"))
+        assertProblem(400, "VALIDATION_FAILED", api.cancelWithRawSegment(DIRECT, "D-0002;x=1"))
+
+        assertEquals("CONFIRMED", fixture.reservation(DIRECT, "D-0001")?.status)
+        assertEquals(null, fixture.reservation(DIRECT, "D-0002"))
+        assertEquals(inventory, fixture.inventory(DELUXE_DOUBLE, FIRST_NIGHT))
+        assertEquals(outboxRows, fixture.outboxRowCount())
+    }
+
     private fun assertNothingStored() {
         assertEquals(0, fixture.reservationCount())
         OPEN_NIGHTS.forEach {

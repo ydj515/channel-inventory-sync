@@ -1,6 +1,7 @@
 package com.channelsync.reservation.support
 
 import java.sql.Connection
+import java.sql.SQLException
 import java.time.LocalDate
 import javax.sql.DataSource
 
@@ -73,6 +74,38 @@ class RowLock private constructor(
                 "SELECT 1 FROM reservation WHERE channel = ? AND channel_reservation_id = ? FOR UPDATE",
                 listOf(channel, channelReservationId),
             ) { "Reservation $channelReservationId of channel $channel does not exist" }
+
+        /**
+         * Whether the inventory row of [roomTypeId] on [stayDate] can be locked right now. Tries
+         * FOR UPDATE NOWAIT in a new transaction and rolls it back; a row held by another transaction
+         * answers `false` instead of waiting.
+         */
+        fun isInventoryRowFree(
+            dataSource: DataSource,
+            roomTypeId: Long,
+            stayDate: LocalDate,
+        ): Boolean =
+            dataSource.connection.use { connection ->
+                connection.autoCommit = false
+                try {
+                    connection
+                        .prepareStatement(
+                            "SELECT 1 FROM room_inventory WHERE room_type_id = ? AND stay_date = ? FOR UPDATE NOWAIT",
+                        ).use { statement ->
+                            statement.setLong(1, roomTypeId)
+                            statement.setObject(2, stayDate)
+                            statement.executeQuery().use { check(it.next()) { "Inventory on $stayDate is not open" } }
+                        }
+                    true
+                } catch (exception: SQLException) {
+                    if (exception.sqlState != LOCK_NOT_AVAILABLE) throw exception
+                    false
+                } finally {
+                    connection.rollback()
+                }
+            }
+
+        private const val LOCK_NOT_AVAILABLE = "55P03"
 
         private fun acquire(
             dataSource: DataSource,

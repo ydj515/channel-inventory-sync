@@ -1,5 +1,6 @@
 package com.channelsync.reservation.scenario
 
+import com.channelsync.reservation.support.ApiResponse
 import com.channelsync.reservation.support.ConcurrentRequestRunner
 import com.channelsync.reservation.support.CreateRequest
 import com.channelsync.reservation.support.DELUXE_DOUBLE
@@ -22,6 +23,7 @@ import org.springframework.beans.factory.annotation.Value
 import java.time.LocalDate
 import javax.sql.DataSource
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
@@ -141,40 +143,91 @@ class ReservationIdempotencyIntegrationTest(
 
     /**
      * Not a scenario of docs/scenarios.md: rule 4 under contention. Two different reservations wait on
-     * the same held inventory row and deduct it one after the other. Each snapshot must carry the
-     * remainder its own update returned, so the second one announces one room less than the first.
-     * An implementation that reads the remainder before its update reads the same value in both and
-     * announces it twice.
+     * the same held inventory row and deduct it one after the other; then their cancels wait on it and
+     * restore it one after the other. Each snapshot must carry the remainder its own update returned,
+     * so consecutive versions differ by one room. An implementation that reads the remainder before its
+     * update reads the same value in both and announces it twice.
      */
     @Test
     fun `snapshots carry the remainder each update returned when two reservations wait on one row`() {
         val first = request.copy(channelReservationId = "D-WAIT-1")
         val second = request.copy(channelReservationId = "D-WAIT-2")
 
-        val (waits, results) =
-            RowLock.onInventory(dataSource, fixture.roomTypeId(DELUXE_DOUBLE), CHECK_IN).use { lock ->
-                runner.start(listOf({ api.create(DIRECT, first) }, { api.create(DIRECT, second) })).use { running ->
-                    val waits =
-                        lock.releaseIfFails {
-                            lockWaitProbe.awaitWaitingBackends(expected = 2)
-                            lockWaitProbe.lockWaits()
-                        }
-                    lock.release()
-                    waits to running.await().map { it.getOrThrow() }
-                }
-            }
+        val creates = callTogetherOnHeldCheckIn({ api.create(DIRECT, first) }, { api.create(DIRECT, second) })
+        assertOk(confirmedBody(DIRECT, first), creates[0])
+        assertOk(confirmedBody(DIRECT, second), creates[1])
+        val cancels =
+            callTogetherOnHeldCheckIn(
+                { api.cancel(DIRECT, first.channelReservationId) },
+                { api.cancel(DIRECT, second.channelReservationId) },
+            )
+        assertOk(cancelledBody(DIRECT, first.channelReservationId, stored = first), cancels[0])
+        assertOk(cancelledBody(DIRECT, second.channelReservationId, stored = second), cancels[1])
 
-        waits.forEach { assertTrue(it.runs("update room_inventory"), "a create should wait in its deduction: $it") }
-        assertOk(confirmedBody(DIRECT, first), results[0])
-        assertOk(confirmedBody(DIRECT, second), results[1])
         val channels = fixture.channelCodes()
+        val remainders = listOf(1L to -1, 2L to -2, 3L to -1, 4L to 0)
         assertSameSnapshots(
-            STAY.flatMap {
-                snapshotsOfChange(channels, DELUXE_DOUBLE, it, version = 1, available = TOTAL - SOLD_BEFORE - 1) +
-                    snapshotsOfChange(channels, DELUXE_DOUBLE, it, version = 2, available = TOTAL - SOLD_BEFORE - 2)
+            STAY.flatMap { date ->
+                remainders.flatMap { (version, change) ->
+                    snapshotsOfChange(channels, DELUXE_DOUBLE, date, version, available = TOTAL - SOLD_BEFORE + change)
+                }
             },
             fixture.snapshots(),
         )
+    }
+
+    /**
+     * Not a scenario of docs/scenarios.md: the inventory part of rule 3. The test holds the second
+     * night of the stay; a create, and later a cancel, waits there. While it waits, the first night must
+     * already be locked by that request. A request that went through the nights in another order would
+     * wait on the second night holding nothing, and two such paths can deadlock each other.
+     */
+    @Test
+    fun `create and cancel lock inventory rows in ascending date order`() {
+        val created = callWhileSecondNightHeld { api.create(DIRECT, request) }
+        assertFalse(created.firstNightFree, "a create waiting on the second night should hold the first")
+        assertOk(confirmedBody(DIRECT, request), created.response)
+
+        val cancelled = callWhileSecondNightHeld { api.cancel(DIRECT, request.channelReservationId) }
+        assertFalse(cancelled.firstNightFree, "a cancel waiting on the second night should hold the first")
+        assertOk(cancelledBody(DIRECT, request.channelReservationId, stored = request), cancelled.response)
+    }
+
+    /** Runs [calls] together while the test holds the check-in row, and releases it once all of them wait there. */
+    private fun callTogetherOnHeldCheckIn(vararg calls: () -> ApiResponse): List<ApiResponse> =
+        RowLock.onInventory(dataSource, fixture.roomTypeId(DELUXE_DOUBLE), CHECK_IN).use { lock ->
+            runner.start(calls.toList()).use { running ->
+                val waits =
+                    lock.releaseIfFails {
+                        lockWaitProbe.awaitWaitingBackends(expected = calls.size)
+                        lockWaitProbe.lockWaits()
+                    }
+                lock.release()
+                waits.forEach { assertTrue(it.runs("update room_inventory"), "a request should wait on the row: $it") }
+                running.await().map { it.getOrThrow() }
+            }
+        }
+
+    private data class SecondNightWait(
+        val firstNightFree: Boolean,
+        val response: ApiResponse,
+    )
+
+    private fun callWhileSecondNightHeld(call: () -> ApiResponse): SecondNightWait {
+        val roomTypeId = fixture.roomTypeId(DELUXE_DOUBLE)
+        return RowLock.onInventory(dataSource, roomTypeId, STAY[1]).use { lock ->
+            runner.start(listOf(call)).use { running ->
+                val firstNightFree =
+                    lock.releaseIfFails {
+                        lockWaitProbe.awaitWaitingBackends(expected = 1)
+                        val wait = lockWaitProbe.lockWaits().single()
+                        assertTrue(wait.runs("update room_inventory"), "the request should wait on a row: $wait")
+                        RowLock.isInventoryRowFree(dataSource, roomTypeId, STAY[0])
+                    }
+                lock.release()
+                SecondNightWait(firstNightFree, running.await().single().getOrThrow())
+            }
+        }
     }
 
     /**
