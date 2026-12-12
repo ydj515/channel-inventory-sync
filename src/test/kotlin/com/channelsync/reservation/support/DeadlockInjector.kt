@@ -79,6 +79,11 @@ private class InjectingInventoryPort(
         return delegate.deductIfAvailable(roomTypeId, stayDate)
     }
 
+    override fun isOpen(
+        roomTypeId: Long,
+        stayDate: LocalDate,
+    ): Boolean = delegate.isOpen(roomTypeId, stayDate)
+
     override fun restore(
         roomTypeId: Long,
         stayDate: LocalDate,

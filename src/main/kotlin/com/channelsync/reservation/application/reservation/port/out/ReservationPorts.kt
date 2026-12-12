@@ -74,6 +74,12 @@ interface InventoryPort {
         stayDate: LocalDate,
     ): InventoryChange?
 
+    /** Whether the date has a ledger row. Asked only after a deduction failed, to tell the reason apart. */
+    fun isOpen(
+        roomTypeId: Long,
+        stayDate: LocalDate,
+    ): Boolean
+
     /** Gives back one room of a date that was deducted before. */
     fun restore(
         roomTypeId: Long,
