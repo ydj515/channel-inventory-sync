@@ -98,6 +98,10 @@ class PreReserveConcurrencyIntegrationTest(
         confirmed.forEach { (request, _) ->
             assertEquals("CONFIRMED", fixture.reservation(DIRECT, request.channelReservationId)?.status)
         }
+        // Each confirmed reservation points at the ledger version its own deduction returned (rule 4).
+        val deductions = confirmed.flatMap { (request, _) -> fixture.stayDates(DIRECT, request.channelReservationId) }
+        assertTrue(deductions.all { it.stayDate == NIGHT && it.deducted }, "deducted nights: $deductions")
+        assertEquals((1L..ROOMS).toList(), deductions.map { it.inventoryVersion ?: 0L }.sorted())
         val channels = fixture.channelCodes()
         assertSameSnapshots(
             (1..ROOMS).flatMap { snapshotsOfChange(channels, DELUXE_DOUBLE, NIGHT, it.toLong(), ROOMS - it) },

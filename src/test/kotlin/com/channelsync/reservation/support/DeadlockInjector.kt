@@ -1,6 +1,7 @@
 package com.channelsync.reservation.support
 
 import com.channelsync.reservation.application.reservation.port.out.InventoryPort
+import com.channelsync.reservation.application.reservation.port.out.OutboxPort
 import com.channelsync.reservation.domain.reservation.model.InventoryChange
 import org.springframework.beans.factory.ObjectProvider
 import org.springframework.beans.factory.config.BeanPostProcessor
@@ -21,6 +22,9 @@ import java.util.concurrent.atomic.AtomicReference
  * transaction is aborted, and any further statement in it fails with 25P02. A retry inside the
  * transaction therefore cannot succeed; only a retry in a new transaction can.
  *
+ * It can also fail a transaction right after it wrote its outbox snapshots, to check that the outbox
+ * rolls back with the reservation (rule 3: one transaction).
+ *
  * Disarmed it does nothing. Tests that arm it must call [disarm] when they end, as the application
  * context and with it this instance are shared by all integration tests.
  */
@@ -34,6 +38,7 @@ class DeadlockInjector(
 
     @Volatile
     private var injectedState = DEADLOCK_DETECTED
+    private val afterSnapshots = AtomicReference<String?>()
 
     /** Inventory updates that reached the ledger, failed or not, since the last [arm], in call order. */
     val inventoryCalls: List<InventoryCall>
@@ -58,6 +63,14 @@ class DeadlockInjector(
         injectedState = sqlState
         passesLeft.set(passes)
         failuresLeft.set(failures)
+        afterSnapshots.set(null)
+    }
+
+    /** Fails the next transaction that writes outbox snapshots with [sqlState], right after it wrote them. */
+    fun armAfterSnapshots(sqlState: String) {
+        arm(failures = 0)
+        require(SQL_STATE.matches(sqlState)) { "Not a SQLState: $sqlState" }
+        afterSnapshots.set(sqlState)
     }
 
     fun disarm() = arm(0)
@@ -68,10 +81,16 @@ class DeadlockInjector(
         if (passesLeft.getAndUpdate { if (it > 0) it - 1 else 0 } > 0) return
         if (failuresLeft.getAndUpdate { if (it > 0) it - 1 else 0 } > 0) {
             firstFailure.compareAndSet(null, Instant.now())
-            jdbcClient
-                .sql("DO $$ BEGIN RAISE EXCEPTION 'injected failure' USING ERRCODE = '$injectedState'; END $$")
-                .update()
+            raise(injectedState)
         }
+    }
+
+    internal fun afterSnapshotsWritten() {
+        afterSnapshots.getAndSet(null)?.let { raise(it) }
+    }
+
+    private fun raise(sqlState: String) {
+        jdbcClient.sql("DO $$ BEGIN RAISE EXCEPTION 'injected failure' USING ERRCODE = '$sqlState'; END $$").update()
     }
 }
 
@@ -86,6 +105,9 @@ const val DEADLOCK_DETECTED = "40P01"
 /** FOR UPDATE NOWAIT or lock_timeout gave up: a lock failure that is not a deadlock. */
 const val LOCK_NOT_AVAILABLE = "55P03"
 
+/** What PL/pgSQL `RAISE EXCEPTION` reports by default: a failure that no code retries. */
+const val RAISED_EXCEPTION = "P0001"
+
 private val SQL_STATE = Regex("[0-9A-Z]{5}")
 
 /** Routes every inventory update of the application through the [DeadlockInjector]. */
@@ -95,7 +117,12 @@ class DeadlockInjectingPostProcessor(
     override fun postProcessAfterInitialization(
         bean: Any,
         beanName: String,
-    ): Any = if (bean is InventoryPort) InjectingInventoryPort(bean, injector) else bean
+    ): Any =
+        when (bean) {
+            is InventoryPort -> InjectingInventoryPort(bean, injector)
+            is OutboxPort -> InjectingOutboxPort(bean, injector)
+            else -> bean
+        }
 }
 
 private class InjectingInventoryPort(
@@ -121,5 +148,18 @@ private class InjectingInventoryPort(
     ): InventoryChange {
         injector.getObject().beforeInventoryUpdate(stayDate)
         return delegate.restore(roomTypeId, stayDate)
+    }
+}
+
+private class InjectingOutboxPort(
+    private val delegate: OutboxPort,
+    private val injector: ObjectProvider<DeadlockInjector>,
+) : OutboxPort {
+    override fun recordSnapshots(
+        roomTypeId: Long,
+        changes: List<InventoryChange>,
+    ) {
+        delegate.recordSnapshots(roomTypeId, changes)
+        injector.getObject().afterSnapshotsWritten()
     }
 }

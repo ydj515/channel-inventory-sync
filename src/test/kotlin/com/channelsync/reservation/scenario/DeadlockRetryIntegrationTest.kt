@@ -10,6 +10,7 @@ import com.channelsync.reservation.support.IntegrationTest
 import com.channelsync.reservation.support.InventoryCall
 import com.channelsync.reservation.support.InventoryRow
 import com.channelsync.reservation.support.LOCK_NOT_AVAILABLE
+import com.channelsync.reservation.support.RAISED_EXCEPTION
 import com.channelsync.reservation.support.ReservationApi
 import com.channelsync.reservation.support.StayDateRow
 import org.junit.jupiter.api.AfterEach
@@ -115,6 +116,25 @@ class DeadlockRetryIntegrationTest(
 
         assertTrue(response.status in SERVER_ERRORS, "expected a server error, got $response")
         assertEquals(1, injector.inventoryCalls.size, "a single attempt")
+        assertEquals(0, deadlockRetry.retries - retriesBefore, "retries counted")
+        assertNull(fixture.reservation(DIRECT, request.channelReservationId))
+        STAY.forEach { assertEquals(InventoryRow(TOTAL, SOLD_BEFORE, 0), fixture.inventory(DELUXE_DOUBLE, it)) }
+        assertEquals(0, fixture.outboxRowCount())
+    }
+
+    /**
+     * What every retry relies on: a failed attempt leaves nothing, the outbox included. The failure comes
+     * after the snapshots were written and is not a deadlock, so it is answered without a retry. An
+     * outbox written in a transaction of its own would keep its rows and announce rooms nobody took.
+     */
+    @Test
+    fun `rolls back the outbox with the reservation when the transaction fails after writing it`() {
+        injector.armAfterSnapshots(RAISED_EXCEPTION)
+        val retriesBefore = deadlockRetry.retries
+
+        val response = api.create(DIRECT, request)
+
+        assertTrue(response.status in SERVER_ERRORS, "expected a server error, got $response")
         assertEquals(0, deadlockRetry.retries - retriesBefore, "retries counted")
         assertNull(fixture.reservation(DIRECT, request.channelReservationId))
         STAY.forEach { assertEquals(InventoryRow(TOTAL, SOLD_BEFORE, 0), fixture.inventory(DELUXE_DOUBLE, it)) }
