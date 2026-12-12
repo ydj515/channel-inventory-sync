@@ -1,0 +1,54 @@
+# Runs the same quality gate as local development: mise run ci (= ./gradlew check).
+# Integration tests start a real PostgreSQL through Testcontainers; GitHub-hosted
+# Ubuntu runners ship with Docker, so no database service is declared here.
+#
+# Only main pushes and pull requests are checked. Test-first commits marked
+# "(의도된 실패)" live inside task branches and fail on purpose; CI judges the
+# merge result, where the implementation commit is already included.
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: verify (lint, tests, Konsist, Kover)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@v7
+
+      # Installs the JDK pinned in mise.toml and verified by mise.lock.
+      - uses: jdx/mise-action@v5
+        with:
+          install: true
+          cache: true
+
+      # Caches Gradle dependencies and validates the wrapper checksum.
+      - uses: gradle/actions/setup-gradle@v6
+
+      - name: Quality gate
+        run: mise run ci
+
+      - name: Upload reports
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: reports
+          path: |
+            build/reports/
+            build/test-results/
+          retention-days: 7
