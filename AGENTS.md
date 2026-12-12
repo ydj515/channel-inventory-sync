@@ -43,7 +43,7 @@
 - `tasks/`: 작업 단위 정의
 - `.claude/agents/`: 구현 후 작업마다 호출하는 리뷰어. `concurrency-reviewer`는 구현 규칙 준수, `spec-reviewer`는 API 계약과 시나리오 assertion을 봅니다.
 - `.claude/skills/`: `task-cycle`은 작업 하나를 `tasks/README.md`의 진행 절차대로 진행하는 진입점입니다. 위임과 worktree는 작업마다 스스로 판단하고, 작성자가 주체인 단계 앞에서 멈춥니다.
-- `.githooks/`: git 훅. `post-commit`은 `Resolves-Expected-Failure:` 트레일러가 붙은 커밋에서 Codex 리뷰를 백그라운드로 시작합니다.
+- `.githooks/`: git 훅. `post-commit`은 `Resolves-Expected-Failure:` 트레일러가 붙은 커밋에서 Codex 리뷰를 백그라운드로 시작합니다. 결과를 읽어 반영하고 재리뷰하는 일은 AI가 이어서 합니다(`tasks/README.md` 4단계의 Codex 반영 루프).
 - `.github/workflows/ci.yml`: main과 PR에서 `mise run ci`를 실행합니다.
 
 ## 명령
