@@ -1,0 +1,454 @@
+package com.channelsync.reservation.schema
+
+import com.channelsync.reservation.support.DELUXE_DOUBLE
+import com.channelsync.reservation.support.DIRECT
+import com.channelsync.reservation.support.DatabaseFixture
+import com.channelsync.reservation.support.IntegrationTest
+import com.channelsync.reservation.support.OTA_A
+import com.channelsync.reservation.support.PARTNER
+import org.junit.jupiter.api.BeforeEach
+import org.junit.jupiter.api.Test
+import org.springframework.beans.factory.annotation.Autowired
+import org.springframework.dao.DataIntegrityViolationException
+import org.springframework.jdbc.core.simple.JdbcClient
+import java.time.LocalDate
+import kotlin.test.assertContains
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+private val CHECK_IN: LocalDate = LocalDate.of(2026, 12, 25)
+private val CHECK_OUT: LocalDate = LocalDate.of(2026, 12, 27)
+private const val PAYLOAD_HASH = "9f86d081884c7d659a2feae0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+
+/**
+ * Verifies the constraints the write path relies on. Each rejection is matched by constraint name, so
+ * a test cannot pass because some other constraint happened to reject the row.
+ */
+@IntegrationTest
+class SchemaConstraintIntegrationTest(
+    @Autowired private val fixture: DatabaseFixture,
+    @Autowired private val jdbcClient: JdbcClient,
+) {
+    @BeforeEach
+    fun resetDatabase() {
+        fixture.reset()
+    }
+
+    @Test
+    fun `V1 migration is applied`() {
+        val applied =
+            jdbcClient
+                .sql("SELECT success FROM flyway_schema_history WHERE version = '1'")
+                .query(Boolean::class.java)
+                .list()
+
+        assertEquals(listOf(true), applied)
+    }
+
+    @Test
+    fun `reservation key is unique per channel and channel reservation id`() {
+        assertEquals(
+            listOf("UNIQUE (channel, channel_reservation_id)"),
+            constraintDefinitions(table = "reservation", type = "u"),
+        )
+        insertConfirmedReservation(channel = DIRECT, channelReservationId = "R-1")
+
+        assertViolates("uq_reservation_channel_key") {
+            insertConfirmedReservation(channel = DIRECT, channelReservationId = "R-1")
+        }
+    }
+
+    @Test
+    fun `entry insert with ON CONFLICT DO NOTHING returns zero rows for an existing key`() {
+        assertEquals(1, insertKeyRowOnConflictDoNothing(channel = DIRECT, channelReservationId = "R-1"))
+
+        assertEquals(0, insertKeyRowOnConflictDoNothing(channel = DIRECT, channelReservationId = "R-1"))
+        assertEquals(1, insertKeyRowOnConflictDoNothing(channel = PARTNER, channelReservationId = "R-1"))
+        assertEquals(2, countRows("reservation"))
+    }
+
+    @Test
+    fun `inventory ledger rejects a second row for the same room type and stay date`() {
+        assertEquals(
+            listOf("PRIMARY KEY (room_type_id, stay_date)"),
+            constraintDefinitions(table = "room_inventory", type = "p"),
+        )
+        fixture.openInventory(DELUXE_DOUBLE, CHECK_IN, total = 10)
+
+        assertViolates("pk_room_inventory") {
+            fixture.openInventory(DELUXE_DOUBLE, CHECK_IN, total = 10)
+        }
+    }
+
+    @Test
+    fun `inventory ledger rejects negative sold`() {
+        fixture.openInventory(DELUXE_DOUBLE, CHECK_IN, total = 10, sold = 0)
+
+        assertViolates("ck_room_inventory_sold") {
+            jdbcClient
+                .sql("UPDATE room_inventory SET sold = sold - 1 WHERE stay_date = :stayDate")
+                .param("stayDate", CHECK_IN)
+                .update()
+        }
+    }
+
+    @Test
+    fun `inventory ledger has no sold not above total constraint and stores oversold rows`() {
+        assertEquals(
+            listOf("CHECK ((sold >= 0))", "CHECK ((total >= 0))"),
+            constraintDefinitions(table = "room_inventory", type = "c"),
+        )
+        fixture.openInventory(DELUXE_DOUBLE, CHECK_IN, total = 2, sold = 2)
+
+        // Rule 4-2: the unconditional deduction of a notify channel.
+        val available =
+            jdbcClient
+                .sql(
+                    """
+                    UPDATE room_inventory
+                       SET sold = sold + 1, version = version + 1
+                     WHERE room_type_id = :roomTypeId AND stay_date = :stayDate
+                    RETURNING total - sold AS available
+                    """.trimIndent(),
+                ).param("roomTypeId", fixture.roomTypeId(DELUXE_DOUBLE))
+                .param("stayDate", CHECK_IN)
+                .query(Int::class.java)
+                .single()
+
+        assertEquals(-1, available)
+        assertEquals(3, fixture.inventory(DELUXE_DOUBLE, CHECK_IN)?.sold)
+    }
+
+    @Test
+    fun `cancel that arrived before its create is stored without room info and payload hash`() {
+        jdbcClient
+            .sql(
+                """
+                INSERT INTO reservation (channel, channel_reservation_id, status)
+                VALUES (:channel, 'R-1', 'CANCELLED_BEFORE_CREATE')
+                """.trimIndent(),
+            ).param("channel", DIRECT)
+            .update()
+
+        val storedWithoutRoomInfo =
+            jdbcClient
+                .sql(
+                    """
+                    SELECT payload_hash IS NULL AND room_type_id IS NULL AND check_in IS NULL AND check_out IS NULL
+                      FROM reservation
+                     WHERE channel_reservation_id = 'R-1'
+                    """.trimIndent(),
+                ).query(Boolean::class.java)
+                .single()
+        assertTrue(storedWithoutRoomInfo)
+    }
+
+    @Test
+    fun `confirmed and cancelled reservations require room info and payload hash`() {
+        listOf("CONFIRMED", "CANCELLED").forEach { status ->
+            assertViolates("ck_reservation_room_info") {
+                jdbcClient
+                    .sql(
+                        """
+                        INSERT INTO reservation (channel, channel_reservation_id, status)
+                        VALUES (:channel, 'R-1', :status)
+                        """.trimIndent(),
+                    ).param("channel", DIRECT)
+                    .param("status", status)
+                    .update()
+            }
+        }
+    }
+
+    @Test
+    fun `reservation status accepts only the three internal states`() {
+        val reservationId = insertConfirmedReservation(channel = DIRECT, channelReservationId = "R-1")
+
+        updateReservation(reservationId, "status = 'CANCELLED'")
+        assertViolates("ck_reservation_status") {
+            updateReservation(reservationId, "status = 'OVERBOOKED'")
+        }
+    }
+
+    @Test
+    fun `reservation rejects a stay range that is not at least one night`() {
+        val reservationId = insertConfirmedReservation(channel = DIRECT, channelReservationId = "R-1")
+
+        assertViolates("ck_reservation_stay_range") {
+            updateReservation(reservationId, "check_out = check_in")
+        }
+    }
+
+    @Test
+    fun `reservation records the received time and keeps the overbooking mark with its detection time`() {
+        val reservationId = insertConfirmedReservation(channel = OTA_A, channelReservationId = "R-1")
+
+        assertTrue(hasTimestamp(reservationId, "received_at"))
+        assertFalse(hasTimestamp(reservationId, "detected_at"))
+        assertViolates("ck_reservation_detection") {
+            updateReservation(reservationId, "overbooked = TRUE")
+        }
+        assertViolates("ck_reservation_detection") {
+            updateReservation(reservationId, "detected_at = clock_timestamp()")
+        }
+        updateReservation(reservationId, "overbooked = TRUE, detected_at = clock_timestamp()")
+        assertTrue(hasTimestamp(reservationId, "detected_at"))
+    }
+
+    @Test
+    fun `stay date record keeps the deducted flag and the inventory version together`() {
+        val reservationId = insertConfirmedReservation(channel = OTA_A, channelReservationId = "R-1")
+
+        insertStayDate(reservationId, CHECK_IN, deducted = true, inventoryVersion = 7)
+        insertStayDate(reservationId, CHECK_IN.plusDays(1), deducted = false, inventoryVersion = null)
+
+        assertViolates("ck_reservation_stay_date_version") {
+            insertStayDate(reservationId, CHECK_IN.plusDays(2), deducted = true, inventoryVersion = null)
+        }
+        assertViolates("ck_reservation_stay_date_version") {
+            insertStayDate(reservationId, CHECK_IN.plusDays(2), deducted = false, inventoryVersion = 7)
+        }
+        assertEquals(2, countRows("reservation_stay_date"))
+    }
+
+    @Test
+    fun `stay date record is unique per reservation and stay date`() {
+        val reservationId = insertConfirmedReservation(channel = OTA_A, channelReservationId = "R-1")
+        insertStayDate(reservationId, CHECK_IN, deducted = true, inventoryVersion = 7)
+
+        assertViolates("pk_reservation_stay_date") {
+            insertStayDate(reservationId, CHECK_IN, deducted = true, inventoryVersion = 8)
+        }
+    }
+
+    @Test
+    fun `outbox snapshot row needs target channel, inventory unit, available and version`() {
+        insertSnapshot(targetChannel = OTA_A, available = 0, version = 3)
+
+        assertViolates("ck_outbox_delivery_snapshot") {
+            insertSnapshot(targetChannel = null, available = 0, version = 3)
+        }
+        assertViolates("ck_outbox_delivery_snapshot") {
+            insertSnapshot(targetChannel = OTA_A, available = null, version = 3)
+        }
+        assertViolates("ck_outbox_delivery_snapshot") {
+            insertSnapshot(targetChannel = OTA_A, available = 0, version = null)
+        }
+        // Channel snapshots never report a negative remainder (rule 4).
+        assertViolates("ck_outbox_delivery_snapshot") {
+            insertSnapshot(targetChannel = OTA_A, available = -1, version = 3)
+        }
+    }
+
+    @Test
+    fun `outbox alert row needs the detected reservation and a payload`() {
+        val reservationId = insertConfirmedReservation(channel = OTA_A, channelReservationId = "R-1")
+
+        insertAlert(reservationId = reservationId, payload = """{"dates": []}""")
+
+        assertViolates("ck_outbox_delivery_alert") {
+            insertAlert(reservationId = null, payload = """{"dates": []}""")
+        }
+        assertViolates("ck_outbox_delivery_alert") {
+            insertAlert(reservationId = reservationId, payload = null)
+        }
+    }
+
+    @Test
+    fun `outbox row starts as PENDING and records the delivery time only when delivered`() {
+        val deliveryId = insertSnapshot(targetChannel = OTA_A, available = 0, version = 3)
+
+        assertEquals("PENDING", outboxStatus(deliveryId))
+        assertViolates("ck_outbox_delivery_delivered_at") {
+            updateOutbox(deliveryId, "status = 'DELIVERED'")
+        }
+        assertViolates("ck_outbox_delivery_delivered_at") {
+            updateOutbox(deliveryId, "delivered_at = clock_timestamp()")
+        }
+        updateOutbox(deliveryId, "status = 'DELIVERED', delivered_at = clock_timestamp()")
+        assertEquals("DELIVERED", outboxStatus(deliveryId))
+    }
+
+    @Test
+    fun `outbox status and event type accept only the known values`() {
+        val deliveryId = insertSnapshot(targetChannel = OTA_A, available = 0, version = 3)
+
+        updateOutbox(deliveryId, "status = 'FAILED', attempt_count = attempt_count + 1")
+        updateOutbox(deliveryId, "status = 'SUPERSEDED'")
+        assertViolates("ck_outbox_delivery_status") {
+            updateOutbox(deliveryId, "status = 'SENT'")
+        }
+        assertViolates("ck_outbox_delivery_event_type") {
+            updateOutbox(deliveryId, "event_type = 'RESERVATION_CONFIRMED'")
+        }
+    }
+
+    private fun assertViolates(
+        constraint: String,
+        block: () -> Unit,
+    ) {
+        val exception = assertFailsWith<DataIntegrityViolationException> { block() }
+        assertContains(exception.mostSpecificCause.message.orEmpty(), "\"$constraint\"")
+    }
+
+    /** Constraint definitions of [table] for one pg_constraint type: u, p or c. */
+    private fun constraintDefinitions(
+        table: String,
+        type: String,
+    ): List<String> =
+        jdbcClient
+            .sql(
+                """
+                SELECT pg_get_constraintdef(oid)
+                  FROM pg_constraint
+                 WHERE conrelid = CAST(:table AS regclass) AND contype = :type
+                 ORDER BY 1
+                """.trimIndent(),
+            ).param("table", table)
+            .param("type", type)
+            .query(String::class.java)
+            .list()
+            .filterNotNull()
+
+    private fun countRows(table: String): Int =
+        jdbcClient
+            .sql("SELECT count(*) FROM $table")
+            .query(Int::class.java)
+            .single()
+
+    private fun insertConfirmedReservation(
+        channel: String,
+        channelReservationId: String,
+    ): Long =
+        jdbcClient
+            .sql(
+                """
+                INSERT INTO reservation
+                    (channel, channel_reservation_id, status, payload_hash, room_type_id, check_in, check_out)
+                VALUES (:channel, :channelReservationId, 'CONFIRMED', :payloadHash, :roomTypeId, :checkIn, :checkOut)
+                RETURNING id
+                """.trimIndent(),
+            ).param("channel", channel)
+            .param("channelReservationId", channelReservationId)
+            .param("payloadHash", PAYLOAD_HASH)
+            .param("roomTypeId", fixture.roomTypeId(DELUXE_DOUBLE))
+            .param("checkIn", CHECK_IN)
+            .param("checkOut", CHECK_OUT)
+            .query(Long::class.java)
+            .single()
+
+    /** The entry statement of rule 1; returns the number of inserted rows. */
+    private fun insertKeyRowOnConflictDoNothing(
+        channel: String,
+        channelReservationId: String,
+    ): Int =
+        jdbcClient
+            .sql(
+                """
+                INSERT INTO reservation
+                    (channel, channel_reservation_id, status, payload_hash, room_type_id, check_in, check_out)
+                VALUES (:channel, :channelReservationId, 'CONFIRMED', :payloadHash, :roomTypeId, :checkIn, :checkOut)
+                ON CONFLICT (channel, channel_reservation_id) DO NOTHING
+                """.trimIndent(),
+            ).param("channel", channel)
+            .param("channelReservationId", channelReservationId)
+            .param("payloadHash", PAYLOAD_HASH)
+            .param("roomTypeId", fixture.roomTypeId(DELUXE_DOUBLE))
+            .param("checkIn", CHECK_IN)
+            .param("checkOut", CHECK_OUT)
+            .update()
+
+    private fun updateReservation(
+        reservationId: Long,
+        assignment: String,
+    ) {
+        jdbcClient
+            .sql("UPDATE reservation SET $assignment WHERE id = :id")
+            .param("id", reservationId)
+            .update()
+    }
+
+    private fun hasTimestamp(
+        reservationId: Long,
+        column: String,
+    ): Boolean =
+        jdbcClient
+            .sql("SELECT $column IS NOT NULL FROM reservation WHERE id = :id")
+            .param("id", reservationId)
+            .query(Boolean::class.java)
+            .single()
+
+    private fun insertStayDate(
+        reservationId: Long,
+        stayDate: LocalDate,
+        deducted: Boolean,
+        inventoryVersion: Long?,
+    ) {
+        jdbcClient
+            .sql(
+                """
+                INSERT INTO reservation_stay_date (reservation_id, stay_date, deducted, inventory_version)
+                VALUES (:reservationId, :stayDate, :deducted, CAST(:inventoryVersion AS BIGINT))
+                """.trimIndent(),
+            ).param("reservationId", reservationId)
+            .param("stayDate", stayDate)
+            .param("deducted", deducted)
+            .param("inventoryVersion", inventoryVersion)
+            .update()
+    }
+
+    private fun insertSnapshot(
+        targetChannel: String?,
+        available: Int?,
+        version: Long?,
+    ): Long =
+        jdbcClient
+            .sql(
+                """
+                INSERT INTO outbox_delivery (event_type, target_channel, room_type_id, stay_date, available, version)
+                VALUES ('INVENTORY_SNAPSHOT', CAST(:targetChannel AS VARCHAR), :roomTypeId, :stayDate,
+                        CAST(:available AS INTEGER), CAST(:version AS BIGINT))
+                RETURNING id
+                """.trimIndent(),
+            ).param("targetChannel", targetChannel)
+            .param("roomTypeId", fixture.roomTypeId(DELUXE_DOUBLE))
+            .param("stayDate", CHECK_IN)
+            .param("available", available)
+            .param("version", version)
+            .query(Long::class.java)
+            .single()
+
+    private fun insertAlert(
+        reservationId: Long?,
+        payload: String?,
+    ) {
+        jdbcClient
+            .sql(
+                """
+                INSERT INTO outbox_delivery (event_type, reservation_id, payload)
+                VALUES ('OVERBOOKING_DETECTED', CAST(:reservationId AS BIGINT), CAST(:payload AS JSONB))
+                """.trimIndent(),
+            ).param("reservationId", reservationId)
+            .param("payload", payload)
+            .update()
+    }
+
+    private fun updateOutbox(
+        deliveryId: Long,
+        assignment: String,
+    ) {
+        jdbcClient
+            .sql("UPDATE outbox_delivery SET $assignment WHERE id = :id")
+            .param("id", deliveryId)
+            .update()
+    }
+
+    private fun outboxStatus(deliveryId: Long): String =
+        jdbcClient
+            .sql("SELECT status FROM outbox_delivery WHERE id = :id")
+            .param("id", deliveryId)
+            .query(String::class.java)
+            .single()
+}

@@ -1,14 +1,13 @@
 package com.channelsync.reservation
 
+import com.channelsync.reservation.support.IntegrationTest
 import org.junit.jupiter.api.Test
 import org.springframework.beans.factory.annotation.Autowired
-import org.springframework.boot.test.context.SpringBootTest
-import org.springframework.context.annotation.Import
 import org.springframework.jdbc.core.simple.JdbcClient
+import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
-@SpringBootTest
-@Import(TestcontainersConfiguration::class)
+@IntegrationTest
 class ReservationApplicationTests(
     @Autowired private val jdbcClient: JdbcClient,
 ) {
@@ -21,5 +20,16 @@ class ReservationApplicationTests(
                 .single()
 
         assertTrue(version.startsWith("PostgreSQL 17"), "unexpected database: $version")
+    }
+
+    @Test
+    fun `connections run at READ COMMITTED`() {
+        val isolation =
+            jdbcClient
+                .sql("SHOW transaction_isolation")
+                .query(String::class.java)
+                .single()
+
+        assertEquals("read committed", isolation)
     }
 }
