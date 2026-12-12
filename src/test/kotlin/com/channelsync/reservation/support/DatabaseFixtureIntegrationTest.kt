@@ -57,7 +57,7 @@ class DatabaseFixtureIntegrationTest(
         val row = fixture.inventory(DELUXE_DOUBLE, STAY_DATE)
 
         assertEquals(InventoryRow(total = 10, sold = 8, version = 0), row)
-        assertEquals(2, row?.available)
+        assertEquals(2, row?.remaining)
     }
 
     @Test

@@ -20,6 +20,14 @@ const val RESERVED_CONNECTIONS = 10
 const val TEST_POOL_SIZE = MAX_CONCURRENT_REQUESTS + RESERVED_CONNECTIONS
 
 /**
+ * Upper bound for one statement on a test connection, lock waits included.
+ *
+ * A request that waits for a lock nobody releases ends here instead of outliving its test. A run that is
+ * closed waits slightly longer than this for its workers, so a stuck worker is gone before the next test.
+ */
+const val TEST_STATEMENT_TIMEOUT_SECONDS = 20
+
+/**
  * Integration test against the PostgreSQL container.
  *
  * All integration tests share this one annotation so that Spring caches a single context, and with it
@@ -27,6 +35,11 @@ const val TEST_POOL_SIZE = MAX_CONCURRENT_REQUESTS + RESERVED_CONNECTIONS
  */
 @Target(AnnotationTarget.CLASS)
 @Retention(AnnotationRetention.RUNTIME)
-@SpringBootTest(properties = ["spring.datasource.hikari.maximum-pool-size=$TEST_POOL_SIZE"])
+@SpringBootTest(
+    properties = [
+        "spring.datasource.hikari.maximum-pool-size=$TEST_POOL_SIZE",
+        "spring.datasource.hikari.connection-init-sql=SET statement_timeout = '${TEST_STATEMENT_TIMEOUT_SECONDS}s'",
+    ],
+)
 @Import(TestcontainersConfiguration::class, TestSupportConfiguration::class)
 annotation class IntegrationTest

@@ -59,7 +59,10 @@ CREATE TABLE reservation (
     check_out              DATE,
     -- Overbooking is a mark next to the status, not a status of its own. Internal only (rule 11).
     overbooked             BOOLEAN      NOT NULL DEFAULT FALSE,
+    -- now() is the transaction start, i.e. when the request was received, before any lock wait.
     received_at            TIMESTAMPTZ  NOT NULL DEFAULT now(),
+    -- Written with clock_timestamp() at detection. now() would repeat received_at and hide the time
+    -- the request spent waiting for inventory row locks.
     detected_at            TIMESTAMPTZ,
     -- Rule 1: conflict target of the entry INSERT ... ON CONFLICT DO NOTHING.
     CONSTRAINT uq_reservation_channel_key UNIQUE (channel, channel_reservation_id),
@@ -107,7 +110,9 @@ CREATE TABLE outbox_delivery (
     status         VARCHAR(16) NOT NULL DEFAULT 'PENDING',
     attempt_count  INTEGER     NOT NULL DEFAULT 0,
     next_retry_at  TIMESTAMPTZ,
-    created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    -- clock_timestamp(), not now(): the row is written after the inventory lock wait of its
+    -- transaction, and now() would stamp it with the transaction start instead.
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
     delivered_at   TIMESTAMPTZ,
     CONSTRAINT ck_outbox_delivery_event_type
         CHECK (event_type IN ('INVENTORY_SNAPSHOT', 'OVERBOOKING_DETECTED')),
@@ -127,6 +132,9 @@ CREATE TABLE outbox_delivery (
         OR (reservation_id IS NOT NULL AND payload IS NOT NULL)
     ),
     CONSTRAINT ck_outbox_delivery_attempt_count CHECK (attempt_count >= 0),
+    -- The publisher polls FAILED rows whose next_retry_at has passed. Without a retry time a FAILED
+    -- row would never be polled again.
+    CONSTRAINT ck_outbox_delivery_failed_retry_at CHECK (status <> 'FAILED' OR next_retry_at IS NOT NULL),
     CONSTRAINT ck_outbox_delivery_delivered_at CHECK ((status = 'DELIVERED') = (delivered_at IS NOT NULL))
 );
 
@@ -136,6 +144,8 @@ CREATE INDEX ix_outbox_delivery_unpublished
     WHERE status IN ('PENDING', 'FAILED');
 
 -- SUPERSEDED is decided per (target channel, room type, stay date) by a higher version (rule 9).
-CREATE INDEX ix_outbox_delivery_snapshot_key
+-- Unique because every inventory change returns a new version (rule 4): two snapshot rows with the
+-- same version for one channel mean the version was not taken from the UPDATE that changed the row.
+CREATE UNIQUE INDEX uq_outbox_delivery_snapshot_key
     ON outbox_delivery (target_channel, room_type_id, stay_date, version)
     WHERE event_type = 'INVENTORY_SNAPSHOT';

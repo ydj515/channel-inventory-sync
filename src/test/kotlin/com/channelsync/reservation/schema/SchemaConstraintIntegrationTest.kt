@@ -1,17 +1,23 @@
 package com.channelsync.reservation.schema
 
+import com.channelsync.reservation.support.ConcurrentRequestRunner
 import com.channelsync.reservation.support.DELUXE_DOUBLE
 import com.channelsync.reservation.support.DIRECT
 import com.channelsync.reservation.support.DatabaseFixture
 import com.channelsync.reservation.support.IntegrationTest
+import com.channelsync.reservation.support.LockWaitProbe
 import com.channelsync.reservation.support.OTA_A
+import com.channelsync.reservation.support.OTA_B
 import com.channelsync.reservation.support.PARTNER
+import com.channelsync.reservation.support.executeUpdate
+import com.channelsync.reservation.support.queryForString
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.dao.DataIntegrityViolationException
 import org.springframework.jdbc.core.simple.JdbcClient
 import java.time.LocalDate
+import javax.sql.DataSource
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -30,6 +36,9 @@ private const val PAYLOAD_HASH = "9f86d081884c7d659a2feae0c55ad015a3bf4f1b2b0b82
 class SchemaConstraintIntegrationTest(
     @Autowired private val fixture: DatabaseFixture,
     @Autowired private val jdbcClient: JdbcClient,
+    @Autowired private val dataSource: DataSource,
+    @Autowired private val runner: ConcurrentRequestRunner,
+    @Autowired private val lockWaitProbe: LockWaitProbe,
 ) {
     @BeforeEach
     fun resetDatabase() {
@@ -275,7 +284,7 @@ class SchemaConstraintIntegrationTest(
     fun `outbox status and event type accept only the known values`() {
         val deliveryId = insertSnapshot(targetChannel = OTA_A, available = 0, version = 3)
 
-        updateOutbox(deliveryId, "status = 'FAILED', attempt_count = attempt_count + 1")
+        updateOutbox(deliveryId, "status = 'FAILED', next_retry_at = clock_timestamp()")
         updateOutbox(deliveryId, "status = 'SUPERSEDED'")
         assertViolates("ck_outbox_delivery_status") {
             updateOutbox(deliveryId, "status = 'SENT'")
@@ -283,6 +292,77 @@ class SchemaConstraintIntegrationTest(
         assertViolates("ck_outbox_delivery_event_type") {
             updateOutbox(deliveryId, "event_type = 'RESERVATION_CONFIRMED'")
         }
+    }
+
+    /**
+     * Rule 9 polls FAILED rows whose next_retry_at has passed. A FAILED row without a retry time would
+     * never be polled again, so the latest snapshot of a channel could stay undelivered for good.
+     */
+    @Test
+    fun `failed outbox row must carry the time of its next retry`() {
+        val deliveryId = insertSnapshot(targetChannel = OTA_A, available = 0, version = 3)
+
+        assertViolates("ck_outbox_delivery_failed_retry_at") {
+            updateOutbox(deliveryId, "status = 'FAILED', attempt_count = attempt_count + 1")
+        }
+        updateOutbox(
+            deliveryId,
+            "status = 'FAILED', attempt_count = attempt_count + 1, next_retry_at = clock_timestamp()",
+        )
+        assertEquals("FAILED", outboxStatus(deliveryId))
+    }
+
+    /**
+     * Every inventory change returns a new version (rule 4), so a second snapshot row with the same
+     * version for one channel means the version did not come from the UPDATE that changed the row.
+     */
+    @Test
+    fun `outbox keeps one snapshot row per target channel, inventory unit and version`() {
+        insertSnapshot(targetChannel = OTA_A, available = 0, version = 3)
+
+        assertViolates("uq_outbox_delivery_snapshot_key") {
+            insertSnapshot(targetChannel = OTA_A, available = 0, version = 3)
+        }
+        insertSnapshot(targetChannel = OTA_B, available = 0, version = 3)
+        insertSnapshot(targetChannel = OTA_A, available = 1, version = 4)
+        assertEquals(3, countRows("outbox_delivery"))
+    }
+
+    /**
+     * Counterexample: with DEFAULT now() the outbox row gets the transaction start time, which lies
+     * before the lock release, and the detection delay computed from it is always zero.
+     */
+    @Test
+    fun `outbox row is stamped when it is written, after the lock wait of its transaction`() {
+        fixture.openInventory(DELUXE_DOUBLE, CHECK_IN, total = 1)
+        val deduct =
+            """
+            UPDATE room_inventory SET sold = sold + 1
+             WHERE room_type_id = ${fixture.roomTypeId(DELUXE_DOUBLE)} AND stay_date = DATE '$CHECK_IN'
+            """.trimIndent()
+
+        val lockReleasedAt =
+            dataSource.connection.use { lockHolder ->
+                lockHolder.autoCommit = false
+                lockHolder.executeUpdate(deduct)
+
+                runner.start(listOf { receiveThenDeductThenRecordAlert(deduct) }).use { running ->
+                    lockWaitProbe.awaitWaitingBackends(expected = 1)
+                    val releasedAt = lockHolder.queryForString("SELECT clock_timestamp()")
+                    lockHolder.commit()
+                    running.await().single().getOrThrow()
+                    releasedAt
+                }
+            }
+
+        assertTrue(
+            stampedRelativeTo(lockReleasedAt, "reservation.received_at < CAST(:instant AS timestamptz)"),
+            "received_at must be the time the request arrived, before the lock wait",
+        )
+        assertTrue(
+            stampedRelativeTo(lockReleasedAt, "outbox_delivery.created_at >= CAST(:instant AS timestamptz)"),
+            "created_at must be the time the row was written, after the lock was released",
+        )
     }
 
     private fun assertViolates(
@@ -434,6 +514,47 @@ class SchemaConstraintIntegrationTest(
             .param("payload", payload)
             .update()
     }
+
+    /** One transaction that receives a reservation, waits for the inventory row, then records an alert. */
+    private fun receiveThenDeductThenRecordAlert(deduct: String) {
+        dataSource.connection.use { connection ->
+            connection.autoCommit = false
+            val reservationId =
+                connection.queryForString(
+                    """
+                    INSERT INTO reservation
+                        (channel, channel_reservation_id, status, payload_hash, room_type_id, check_in, check_out)
+                    VALUES ('$OTA_A', 'R-1', 'CONFIRMED', '$PAYLOAD_HASH', ${fixture.roomTypeId(DELUXE_DOUBLE)},
+                            DATE '$CHECK_IN', DATE '$CHECK_OUT')
+                    RETURNING id
+                    """.trimIndent(),
+                )
+            connection.executeUpdate(deduct)
+            connection.executeUpdate(
+                """
+                INSERT INTO outbox_delivery (event_type, reservation_id, payload)
+                VALUES ('OVERBOOKING_DETECTED', $reservationId, '{"dates": []}')
+                """.trimIndent(),
+            )
+            connection.commit()
+        }
+    }
+
+    /** Evaluates [condition] on the one alert row and its reservation, with [instant] bound as text. */
+    private fun stampedRelativeTo(
+        instant: String,
+        condition: String,
+    ): Boolean =
+        jdbcClient
+            .sql(
+                """
+                SELECT $condition
+                  FROM outbox_delivery
+                  JOIN reservation ON reservation.id = outbox_delivery.reservation_id
+                """.trimIndent(),
+            ).param("instant", instant)
+            .query(Boolean::class.java)
+            .single()
 
     private fun updateOutbox(
         deliveryId: Long,

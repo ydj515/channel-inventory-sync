@@ -26,8 +26,12 @@ data class InventoryRow(
     val sold: Int,
     val version: Long,
 ) {
-    /** Negative when a notify channel oversold the date. */
-    val available: Int
+    /**
+     * Ledger remainder, negative when a notify channel oversold the date.
+     *
+     * Not the `available` of a channel snapshot, which never goes below 0; read that from the outbox.
+     */
+    val remaining: Int
         get() = total - sold
 }
 

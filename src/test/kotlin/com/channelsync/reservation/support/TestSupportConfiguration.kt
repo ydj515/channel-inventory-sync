@@ -12,6 +12,9 @@ class TestSupportConfiguration {
     fun databaseFixture(jdbcClient: JdbcClient): DatabaseFixture = DatabaseFixture(jdbcClient)
 
     @Bean
+    fun lockWaitProbe(jdbcClient: JdbcClient): LockWaitProbe = LockWaitProbe(jdbcClient)
+
+    @Bean
     fun concurrentRequestRunner(dataSource: DataSource): ConcurrentRequestRunner =
         ConcurrentRequestRunner(dataSource.unwrap(HikariDataSource::class.java))
 }
