@@ -7,9 +7,10 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.ThreadFactory
+import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 private val DEFAULT_TIMEOUT: Duration = Duration.ofSeconds(30)
@@ -29,7 +30,8 @@ private val TERMINATION_GRACE: Duration = Duration.ofSeconds(TEST_STATEMENT_TIME
  * to start in the two cases that hide contention:
  * - more requests than the pool can serve at once, which would queue at the pool. Runs that are
  *   still open count as well, so overlapping [start] calls cannot exceed the pool together;
- * - a pool that is still filling, which would hand out connections one after another.
+ * - a pool that is not filled to its configured size, which would open connections one after another
+ *   while the requests wait.
  *
  * [threadFactory] exists so that a test can hold one worker back and observe the start gate.
  */
@@ -37,7 +39,7 @@ class ConcurrentRequestRunner(
     private val dataSource: HikariDataSource,
     private val threadFactory: ThreadFactory = Executors.defaultThreadFactory(),
 ) {
-    /** Tasks of runs that were started and not closed yet. */
+    /** Tasks of runs whose worker threads have not all ended yet. */
     private val openTasks = AtomicInteger()
 
     /** Requests that can each hold a connection while [RESERVED_CONNECTIONS] stay free for the test. */
@@ -73,13 +75,15 @@ class ConcurrentRequestRunner(
      * that it waits on the lock held by the test, then release the lock and [RunningRequests.await].
      * The caller must close the returned handle, normally with `use`.
      *
-     * When no handle is returned (a worker thread could not be created, the workers did not reach the
-     * gate in time, or the calling thread was interrupted), the workers created so far are stopped
-     * before the failure is thrown. Nobody else could stop them: they wait at a gate that never opens.
+     * When no handle is returned (the pool is not ready, a worker thread could not be created, the
+     * workers did not reach the gate in time, or the calling thread was interrupted), the workers
+     * created so far are stopped before the failure is thrown. Nobody else could stop them: they wait
+     * at a gate that never opens.
      *
      * @throws IllegalArgumentException when [tasks] is empty, or when [tasks] together with the tasks of
      *   runs that are still open are more than [maxConcurrency]
-     * @throws IllegalStateException when the workers do not reach the start gate within [timeout]
+     * @throws IllegalStateException when the pool is not filled or the workers do not reach the start
+     *   gate within [timeout]
      */
     fun <T> start(
         tasks: List<() -> T>,
@@ -87,14 +91,31 @@ class ConcurrentRequestRunner(
     ): RunningRequests<T> {
         require(tasks.isNotEmpty()) { "At least one task is required" }
         reserveCapacity(tasks.size)
-        var running: RunningRequests<T>? = null
+        val executor = executorReturningCapacity(tasks.size)
+        val deadline = System.nanoTime() + timeout.toNanos()
+        val ready = CountDownLatch(tasks.size)
+        val startGate = CountDownLatch(1)
+        var started = false
         try {
-            val deadline = System.nanoTime() + timeout.toNanos()
-            awaitIdleConnections(required = tasks.size, deadline = deadline)
-            running = launch(tasks, deadline)
-            return running
+            awaitFilledPool(required = tasks.size, deadline = deadline)
+            val futures =
+                tasks.map { task ->
+                    executor.submit(
+                        Callable {
+                            ready.countDown()
+                            startGate.await()
+                            runCatching(task)
+                        },
+                    )
+                }
+            check(ready.await(remainingNanos(deadline), TimeUnit.NANOSECONDS)) {
+                "Worker threads did not reach the start gate in time"
+            }
+            startGate.countDown()
+            started = true
+            return RunningRequests(executor, futures, deadline)
         } finally {
-            if (running == null) openTasks.addAndGet(-tasks.size)
+            if (!started) stopAndAwaitWorkers(executor)
         }
     }
 
@@ -115,45 +136,46 @@ class ConcurrentRequestRunner(
         }
     }
 
-    private fun <T> launch(
-        tasks: List<() -> T>,
-        deadline: Long,
-    ): RunningRequests<T> {
-        val ready = CountDownLatch(tasks.size)
-        val startGate = CountDownLatch(1)
-        val executor = Executors.newFixedThreadPool(tasks.size, threadFactory)
-        var started = false
-        try {
-            val futures =
-                tasks.map { task ->
-                    executor.submit(
-                        Callable {
-                            ready.countDown()
-                            startGate.await()
-                            runCatching(task)
-                        },
-                    )
-                }
-            check(ready.await(remainingNanos(deadline), TimeUnit.NANOSECONDS)) {
-                "Worker threads did not reach the start gate in time"
+    /**
+     * A fixed pool of [taskCount] workers that gives the capacity back when its last worker has ended.
+     *
+     * The capacity is tied to the executor and not to closing the run: closing can be interrupted while
+     * it waits for the workers, and then nothing else would ever give the capacity back.
+     */
+    private fun executorReturningCapacity(taskCount: Int): ExecutorService =
+        object : ThreadPoolExecutor(
+            taskCount,
+            taskCount,
+            0L,
+            TimeUnit.MILLISECONDS,
+            LinkedBlockingQueue(),
+            threadFactory,
+        ) {
+            override fun terminated() {
+                openTasks.addAndGet(-taskCount)
             }
-            startGate.countDown()
-            started = true
-            return RunningRequests(executor, futures, deadline) { openTasks.addAndGet(-tasks.size) }
-        } finally {
-            if (!started) stopAndAwaitWorkers(executor)
         }
-    }
 
-    private fun awaitIdleConnections(
+    /**
+     * Waits until the pool holds all of its connections and [required] of them are idle.
+     *
+     * Idle connections alone are not enough when runs overlap: a run that has just left the start gate
+     * has not taken its connections yet, so the same idle connections would be counted for both runs.
+     * In a full pool the capacity check already guarantees a connection for every open task.
+     */
+    private fun awaitFilledPool(
         required: Int,
         deadline: Long,
     ) {
         val pool = checkNotNull(dataSource.hikariPoolMXBean) { "Connection pool has not been started" }
+        val poolSize = dataSource.maximumPoolSize
         awaitUntil(
             timeout = Duration.ofNanos(remainingNanos(deadline)),
-            describeFailure = { "Only ${pool.idleConnections} idle connections for $required concurrent tasks" },
-        ) { pool.idleConnections >= required }
+            describeFailure = {
+                "Pool holds ${pool.totalConnections} of $poolSize connections, ${pool.idleConnections} idle, " +
+                    "for $required concurrent tasks"
+            },
+        ) { pool.totalConnections >= poolSize && pool.idleConnections >= required }
     }
 }
 
@@ -162,10 +184,7 @@ class RunningRequests<T> internal constructor(
     private val executor: ExecutorService,
     private val futures: List<Future<Result<T>>>,
     private val deadline: Long,
-    private val onWorkersEnded: () -> Unit,
 ) : AutoCloseable {
-    private val closed = AtomicBoolean()
-
     /**
      * Waits for every request and returns one outcome per task, in task order.
      *
@@ -177,14 +196,13 @@ class RunningRequests<T> internal constructor(
      * Interrupts workers that are still running and waits until they have ended.
      *
      * Returning earlier would let a leftover worker commit into the tables of the next test, turning
-     * one failure into several unrelated ones. The capacity of the run is given back only once its
-     * workers have ended; workers that outlive the grace period keep counting against the pool.
+     * one failure into several unrelated ones. The capacity of the run is given back when its last
+     * worker ends; workers that outlive the grace period keep counting against the pool.
      *
      * @throws IllegalStateException when a worker is still running after the grace period
      */
     override fun close() {
         stopAndAwaitWorkers(executor)
-        if (closed.compareAndSet(false, true)) onWorkersEnded()
     }
 }
 

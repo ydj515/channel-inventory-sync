@@ -1,6 +1,7 @@
 package com.channelsync.reservation.support
 
 import com.channelsync.reservation.POSTGRES_MAX_CONNECTIONS
+import com.zaxxer.hikari.HikariConfig
 import com.zaxxer.hikari.HikariDataSource
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
@@ -19,12 +20,14 @@ import java.util.concurrent.atomic.AtomicInteger
 import javax.sql.DataSource
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
 private const val BARRIER_TIMEOUT_SECONDS = 20L
 private const val RUN_TIMEOUT_SECONDS = 20L
 private val THREAD_STATE_TIMEOUT: Duration = Duration.ofSeconds(10)
+private const val THREAD_JOIN_MILLIS = 5_000L
 private val STAY_DATE: LocalDate = LocalDate.of(2026, 12, 25)
 private const val DEDUCT_ONE = "UPDATE room_inventory SET sold = sold + 1 WHERE stay_date = DATE '2026-12-25'"
 
@@ -217,28 +220,31 @@ class ConcurrentRequestRunnerIntegrationTest(
     /**
      * Counterexample: when closing a run only interrupts its workers and returns, the blocked worker
      * is still waiting for the lock after the run returned, and this test fails.
+     *
+     * The lock wait is confirmed before the timeout is asserted. Otherwise a worker that was scheduled
+     * late would time out without ever reaching the database, and the test would pass for any close().
      */
     @Test
     fun `timed-out run returns only after its blocked worker has ended`() {
         fixture.openInventory(DELUXE_DOUBLE, STAY_DATE, total = 10)
+        val workers = CopyOnWriteArrayList<Thread>()
+        val trackingRunner = runnerTrackingWorkers(workers)
 
         dataSource.connection.use { lockHolder ->
             lockHolder.autoCommit = false
             lockHolder.executeUpdate(DEDUCT_ONE)
+            val lockHolderPid = lockHolder.queryForString("SELECT pg_backend_pid()").toInt()
             try {
-                assertFailsWith<TimeoutException> {
-                    runner.runConcurrently(count = 1, timeout = Duration.ofMillis(300)) {
-                        dataSource.connection.use { blocked ->
-                            blocked.autoCommit = false
-                            // Shorter than the pool-wide timeout so that the test does not wait 20 seconds.
-                            blocked.executeUpdate("SET LOCAL statement_timeout = '2s'")
-                            blocked.executeUpdate(DEDUCT_ONE)
-                            blocked.commit()
-                        }
-                    }
+                trackingRunner.start(listOf(::deductWithShortStatementTimeout), Duration.ofSeconds(1)).use { running ->
+                    lockWaitProbe.awaitWaitingBackends(expected = 1)
+                    assertEquals(listOf(listOf(lockHolderPid)), lockWaitProbe.lockWaits().map { it.blockedBy })
+                    assertFailsWith<TimeoutException> { running.await() }
                 }
 
+                // close() has returned while the lock is still held: the worker ended by cancellation.
                 assertEquals(0, lockWaitProbe.waitingBackends(), "a worker still waits for the lock")
+                workers.single().join(THREAD_JOIN_MILLIS)
+                assertFalse(workers.single().isAlive, "the worker thread outlived the run")
             } finally {
                 lockHolder.rollback()
             }
@@ -294,10 +300,126 @@ class ConcurrentRequestRunnerIntegrationTest(
         assertEquals(MAX_CONCURRENT_REQUESTS, runner.runConcurrently(MAX_CONCURRENT_REQUESTS) { it }.size)
     }
 
+    /**
+     * The first run has left the start gate but has not taken a connection yet when the second run
+     * starts. Both runs then go to the database together and none of their requests may queue at the pool.
+     */
+    @Test
+    fun `overlapping runs that fit together each hold their own connection at the same moment`() {
+        val firstRunSize = 60
+        val firstRunMayConnect = CountDownLatch(1)
+        val allConnected = CyclicBarrier(MAX_CONCURRENT_REQUESTS)
+        val connectAndMeet: () -> String = {
+            dataSource.connection.use { connection ->
+                val backendPid = connection.queryForString("SELECT pg_backend_pid()")
+                allConnected.await(BARRIER_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                backendPid
+            }
+        }
+        val connectWhenReleased: () -> String = {
+            firstRunMayConnect.await()
+            connectAndMeet()
+        }
+
+        val results =
+            runner.start(List(firstRunSize) { connectWhenReleased }).use { firstRun ->
+                runner.start(List(MAX_CONCURRENT_REQUESTS - firstRunSize) { connectAndMeet }).use { secondRun ->
+                    firstRunMayConnect.countDown()
+                    firstRun.await() + secondRun.await()
+                }
+            }
+
+        val failures = results.mapNotNull { it.exceptionOrNull() }
+        assertTrue(failures.isEmpty(), "requests failed: $failures")
+        assertEquals(MAX_CONCURRENT_REQUESTS, results.map { it.getOrThrow() }.toSet().size)
+    }
+
+    /**
+     * Counterexample: when start() only asks for as many idle connections as it has tasks, a pool that
+     * holds one connection satisfies a one-task run, and this test fails.
+     */
+    @Test
+    fun `refuses to start while the pool is not filled to its configured size`() {
+        val shared = sharedPool()
+        val config =
+            HikariConfig().apply {
+                jdbcUrl = shared.jdbcUrl
+                username = shared.username
+                password = shared.password
+                maximumPoolSize = RESERVED_CONNECTIONS + 2
+                minimumIdle = 1
+            }
+
+        HikariDataSource(config).use { partlyFilledPool ->
+            val smallRunner = ConcurrentRequestRunner(partlyFilledPool)
+            val doNothing: () -> Unit = {}
+
+            assertFailsWith<IllegalStateException> {
+                smallRunner.start(listOf(doNothing), Duration.ofMillis(500)).use { }
+            }
+        }
+    }
+
+    /**
+     * Counterexample: when the capacity is given back by close() after it has waited for the workers,
+     * an interrupt during that wait loses the capacity for good, and the last run of this test is refused.
+     */
+    @Test
+    fun `capacity returns when the workers end even if closing the run was interrupted`() {
+        val workers = CopyOnWriteArrayList<Thread>()
+        val isolatedRunner = runnerTrackingWorkers(workers)
+        val workerMayEnd = CountDownLatch(1)
+        // Like a worker blocked in a JDBC call, this task does not end when it is interrupted.
+        val ignoringInterrupts = {
+            var released = false
+            while (!released) released = runCatching { workerMayEnd.await() }.isSuccess
+        }
+        val running = isolatedRunner.start(listOf(ignoringInterrupts))
+        val closeOutcome = CompletableFuture<Result<Unit>>()
+        val closer = Thread { closeOutcome.complete(runCatching { running.close() }) }
+
+        try {
+            closer.start()
+            awaitUntil(THREAD_STATE_TIMEOUT, { "close() did not wait for the worker: ${closer.state}" }) {
+                closer.state == Thread.State.TIMED_WAITING
+            }
+            closer.interrupt()
+            assertIs<InterruptedException>(closeOutcome.get(RUN_TIMEOUT_SECONDS, TimeUnit.SECONDS).exceptionOrNull())
+            assertFailsWith<IllegalArgumentException>("the running worker still counts against the pool") {
+                isolatedRunner.start(List(MAX_CONCURRENT_REQUESTS) { { } }).use { }
+            }
+        } finally {
+            workerMayEnd.countDown()
+        }
+
+        workers.single().join(THREAD_JOIN_MILLIS)
+        assertFalse(workers.single().isAlive)
+        val results = isolatedRunner.runConcurrently(MAX_CONCURRENT_REQUESTS) { it }
+        assertEquals(MAX_CONCURRENT_REQUESTS, results.size)
+    }
+
     @Test
     fun `refuses an empty task list`() {
         assertFailsWith<IllegalArgumentException> {
             runner.runConcurrently(emptyList<() -> Unit>())
+        }
+    }
+
+    private fun sharedPool(): HikariDataSource = dataSource.unwrap(HikariDataSource::class.java)
+
+    /** A runner with its own capacity count that records its worker threads in [workers]. */
+    private fun runnerTrackingWorkers(workers: MutableList<Thread>): ConcurrentRequestRunner =
+        ConcurrentRequestRunner(sharedPool(), ThreadFactory { work -> Thread(work).also { workers += it } })
+
+    /** One transaction that waits for the inventory row and is cancelled by the database after 3 seconds. */
+    private fun deductWithShortStatementTimeout() {
+        dataSource.connection.use { blocked ->
+            blocked.autoCommit = false
+            // Shorter than the pool-wide timeout so that the test does not wait 20 seconds,
+            // longer than the run timeout so that the run times out while the worker is still blocked.
+            blocked.executeUpdate("SET LOCAL statement_timeout = '3s'")
+            blocked.executeUpdate(DEDUCT_ONE)
+            blocked.commit()
         }
     }
 
