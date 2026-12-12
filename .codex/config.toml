@@ -1,0 +1,6 @@
+# Project-scoped Codex settings. Loaded only when this project is trusted,
+# and takes precedence over ~/.codex/config.toml.
+# Pins the model used by /codex:adversarial-review so the review setup is
+# recorded in the repository instead of a personal global config.
+model = "gpt-6.2-astra"
+model_reasoning_effort = "high"

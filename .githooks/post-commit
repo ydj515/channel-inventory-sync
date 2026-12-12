@@ -1,0 +1,11 @@
+#!/bin/sh
+# Starts the Codex adversarial review for implementation commits.
+# Enable once per clone: git config core.hooksPath .githooks
+# A post-commit hook cannot undo the commit; this one never fails it either.
+
+if ! command -v node >/dev/null 2>&1; then
+  echo "[codex-review hook] node not found on PATH; review not started." >&2
+  exit 0
+fi
+
+node "$(dirname "$0")/codex-review-on-resolve.mjs" || true
