@@ -32,10 +32,15 @@ const val TEST_STATEMENT_TIMEOUT_SECONDS = 20
  *
  * All integration tests share this one annotation so that Spring caches a single context, and with it
  * a single container and a single connection pool.
+ *
+ * The application listens on a random port so that scenario tests call the API over real HTTP: a
+ * request that fails inside the application reaches the test as a 5xx response, which is what the
+ * scenarios count, instead of as an exception thrown into the test thread.
  */
 @Target(AnnotationTarget.CLASS)
 @Retention(AnnotationRetention.RUNTIME)
 @SpringBootTest(
+    webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
     properties = [
         "spring.datasource.hikari.maximum-pool-size=$TEST_POOL_SIZE",
         "spring.datasource.hikari.connection-init-sql=SET statement_timeout = '${TEST_STATEMENT_TIMEOUT_SECONDS}s'",
