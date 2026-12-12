@@ -121,6 +121,25 @@ class ReservationInputIntegrationTest(
     }
 
     /**
+     * Not a scenario of docs/scenarios.md. The codes in the body are JSON strings. A boolean or number
+     * must not be read as its text: `false` would otherwise become the key `"false"`, deduct a room and
+     * take that number away from the channel. The same text sent as a string is an ordinary key.
+     */
+    @Test
+    fun `refuses codes that are not JSON strings`() {
+        val dates = """"checkIn":"$FIRST_NIGHT","checkOut":"$SECOND_NIGHT""""
+        listOf(
+            """{"channelReservationId":false,"roomTypeCode":"$DELUXE_DOUBLE",$dates}""",
+            """{"channelReservationId":1234,"roomTypeCode":"$DELUXE_DOUBLE",$dates}""",
+            """{"channelReservationId":"D-0001","roomTypeCode":true,$dates}""",
+        ).forEach { assertProblem(400, "VALIDATION_FAILED", api.createWithBody(DIRECT, it)) }
+        assertNothingStored()
+
+        val textual = CreateRequest("false", DELUXE_DOUBLE, FIRST_NIGHT, SECOND_NIGHT)
+        assertOk(confirmedBody(DIRECT, textual), api.create(DIRECT, textual))
+    }
+
+    /**
      * Not a scenario of docs/scenarios.md. A literal `;` starts path parameters, which the framework
      * strips before binding the path variable: `D-0001;x=1` would cancel `D-0001`. The number has a
      * character outside the allowed set, so it is refused like any other such number, and neither the

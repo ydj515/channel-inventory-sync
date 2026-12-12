@@ -71,10 +71,16 @@ class ReservationIdempotencyIntegrationTest(
     }
 
     /**
-     * The test holds the first inventory row, so the request that inserts the key cannot commit. The
-     * other four reach the key while it is still uncommitted: that is the moment the entry pattern is
-     * for (rule 1). An implementation that inserts the key with a plain INSERT and catches the unique
+     * Two parts.
+     *
+     * First, the test holds the first inventory row, so the request that inserts the key cannot commit.
+     * The other four reach the key while it is still uncommitted: that is the moment the entry pattern
+     * is for (rule 1). An implementation that inserts the key with a plain INSERT and catches the unique
      * violation answers these four with 5xx.
+     *
+     * Then the key is committed and the test holds its reservation row with a plain row lock. Duplicates
+     * find the key without waiting in the insert and must wait in the locking read of the row before
+     * they answer (rule 1). An implementation that reads the row without FOR UPDATE answers at once.
      */
     @Test
     fun `동시 중복 멱등성`() {
@@ -94,6 +100,23 @@ class ReservationIdempotencyIntegrationTest(
 
         assertOneCreatorAndDuplicatesOnItsKey(waits.lockWaits, waits.lockHolderPid)
         results.forEach { assertOk(confirmedBody(DIRECT, request), it.getOrThrow()) }
+        assertDeductedOnce()
+
+        val (rowLockPid, rowWaits, replays) =
+            RowLock.onReservation(dataSource, DIRECT, request.channelReservationId).use { lock ->
+                runner.start(List(DUPLICATES) { { api.create(DIRECT, request) } }).use { running ->
+                    val rowWaits =
+                        lock.releaseIfFails {
+                            lockWaitProbe.awaitWaitingBackends(expected = DUPLICATES)
+                            lockWaitProbe.lockWaits()
+                        }
+                    lock.release()
+                    Triple(lock.pid, rowWaits, running.await())
+                }
+            }
+        rowWaits.forEach { assertTrue(it.runs("for update"), "a duplicate should wait in its locking read: $it") }
+        assertTrue(rowWaits.any { rowLockPid in it.blockedBy }, "a duplicate should wait for the row lock: $rowWaits")
+        replays.forEach { assertOk(confirmedBody(DIRECT, request), it.getOrThrow()) }
         assertDeductedOnce()
     }
 

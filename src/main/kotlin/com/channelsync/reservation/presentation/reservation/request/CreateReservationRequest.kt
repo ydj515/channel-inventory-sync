@@ -1,12 +1,15 @@
 package com.channelsync.reservation.presentation.reservation.request
 
 import com.channelsync.reservation.application.reservation.command.CreateReservationCommand
+import tools.jackson.databind.annotation.JsonDeserialize
 import java.time.Instant
 import java.time.LocalDate
 
 /** Body of `POST /api/v1/channels/{channelCode}/reservations`. Fields are nullable so a missing one is a 400. */
 data class CreateReservationRequest(
+    @field:JsonDeserialize(using = JsonStringOnlyDeserializer::class)
     val channelReservationId: String?,
+    @field:JsonDeserialize(using = JsonStringOnlyDeserializer::class)
     val roomTypeCode: String?,
     val checkIn: LocalDate?,
     val checkOut: LocalDate?,
