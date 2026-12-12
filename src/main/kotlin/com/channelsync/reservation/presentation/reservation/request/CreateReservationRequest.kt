@@ -11,7 +11,9 @@ data class CreateReservationRequest(
     val channelReservationId: String?,
     @field:JsonDeserialize(using = JsonStringOnlyDeserializer::class)
     val roomTypeCode: String?,
+    @field:JsonDeserialize(using = IsoDateOnlyDeserializer::class)
     val checkIn: LocalDate?,
+    @field:JsonDeserialize(using = IsoDateOnlyDeserializer::class)
     val checkOut: LocalDate?,
 ) {
     /** @throws MissingFieldException when a required field is absent */

@@ -140,6 +140,25 @@ class ReservationInputIntegrationTest(
     }
 
     /**
+     * Not a scenario of docs/scenarios.md. Dates are JSON strings in `YYYY-MM-DD` (docs/api-contract.md).
+     * A lenient reader would also take a number as an epoch day, an array of fields, or a date-time
+     * whose time it drops, and confirm a reservation the channel did not write that way.
+     */
+    @Test
+    fun `refuses dates that are not YYYY-MM-DD strings`() {
+        val codes = """"channelReservationId":"D-0001","roomTypeCode":"$DELUXE_DOUBLE""""
+        val checkOut = """"checkOut":"$SECOND_NIGHT""""
+        listOf(
+            """"checkIn":${FIRST_NIGHT.toEpochDay()}""",
+            """"checkIn":[${FIRST_NIGHT.year},${FIRST_NIGHT.monthValue},${FIRST_NIGHT.dayOfMonth}]""",
+            """"checkIn":"${FIRST_NIGHT}T15:00"""",
+            """"checkIn":"${FIRST_NIGHT.year}-1-4"""",
+            """"checkIn":"2027-02-30"""",
+        ).forEach { assertProblem(400, "VALIDATION_FAILED", api.createWithBody(DIRECT, "{$codes,$it,$checkOut}")) }
+        assertNothingStored()
+    }
+
+    /**
      * Not a scenario of docs/scenarios.md. A literal `;` starts path parameters, which the framework
      * strips before binding the path variable: `D-0001;x=1` would cancel `D-0001`. The number has a
      * character outside the allowed set, so it is refused like any other such number, and neither the
