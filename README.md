@@ -84,14 +84,14 @@ mise 없이 실행하려면 JDK 21을 설치한 뒤 `./gradlew check`로 같은 
 
 ## 기술 스택
 
-| 영역 | 선택 |
-| --- | --- |
-| 언어와 런타임 | Kotlin 2.3, JDK 21 (Temurin) |
-| 프레임워크 | Spring Boot 4.1. 쓰기 경로는 `JdbcClient` |
-| 저장소 | PostgreSQL 17 (READ COMMITTED), Flyway |
-| 운영 화면 | Thymeleaf, htmx, Pico.css (같은 앱에서 서버 렌더링) |
-| 테스트 | JUnit 5, Testcontainers, k6 (부하) |
-| 품질 게이트 | ktlint, detekt, Konsist, Kover, GitHub Actions |
+| 영역 | 선택 | 이유 |
+| --- | --- | --- |
+| 언어와 런타임 | Kotlin 2.3, JDK 21 (Temurin) | 작성자가 지정했고, 기존에 쓰던 개발 표준 가이드(`.dev-standards/`)를 그대로 적용할 수 있는 조합입니다. JDK는 패치가 이어지는 Temurin 배포판을 씁니다. ([의사결정 기록](docs/ai-usage/design-conversation-log.md#4-구현-준비)) |
+| 프레임워크 | Spring Boot 4.1. 쓰기 경로는 `JdbcClient` | Spring Boot 3.5는 무료 지원이 끝나 4.1을 골랐습니다. 쓰기 경로는 JPA와 같은 트랜잭션에 섞으면 1차 캐시와 DB 상태가 어긋나므로 `JdbcClient`로 통일했습니다. ([구현 규칙](docs/implementation-rules.md) 8) |
+| 저장소 | PostgreSQL 17 (READ COMMITTED), Flyway | 조건부 UPDATE가 잠금 대기 뒤 최신 커밋 행으로 조건을 다시 평가하고 gap lock이 없습니다. ([도메인 가정](docs/design.md#도메인-가정)) Flyway는 스키마를 마이그레이션 파일로 고정하는 데 씁니다. |
+| 운영 화면 | Thymeleaf, htmx, Pico.css (같은 앱에서 서버 렌더링) | 화면 하나를 위해 별도 프론트엔드 앱을 두면 서비스, 빌드, 프록시 설정이 늘어납니다. ([범위 판단](docs/design.md#범위-판단)) |
+| 테스트 | JUnit 5, Testcontainers, k6 (부하) | 락과 롤백 동작은 실제 PostgreSQL에서 돌려야 확인됩니다. 통합 테스트는 수십~수백 건 규모라 지속 부하는 k6로 따로 잽니다. ([범위 판단](docs/design.md#범위-판단)) |
+| 품질 게이트 | ktlint, detekt, Konsist, Kover, GitHub Actions | `mise run verify` 하나로 로컬과 CI가 같은 검사를 돌립니다. ([의사결정 기록](docs/ai-usage/design-conversation-log.md#4-구현-준비)) |
 
 ## 문서
 
