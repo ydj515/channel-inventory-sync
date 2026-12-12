@@ -18,6 +18,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicInteger
 import javax.sql.DataSource
+import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
@@ -351,12 +352,13 @@ class ConcurrentRequestRunnerIntegrationTest(
             }
 
         HikariDataSource(config).use { partlyFilledPool ->
-            val smallRunner = ConcurrentRequestRunner(partlyFilledPool)
+            val smallRunner = ConcurrentRequestRunner(partlyFilledPool, poolFillTimeout = Duration.ofMillis(500))
             val doNothing: () -> Unit = {}
 
-            assertFailsWith<IllegalStateException> {
-                smallRunner.start(listOf(doNothing), Duration.ofMillis(500)).use { }
-            }
+            val failure = assertFailsWith<IllegalStateException> { smallRunner.start(listOf(doNothing)).use { } }
+
+            // The message tells this refusal apart from the other IllegalStateExceptions of start().
+            assertContains(failure.message.orEmpty(), "of ${config.maximumPoolSize} connections")
         }
     }
 

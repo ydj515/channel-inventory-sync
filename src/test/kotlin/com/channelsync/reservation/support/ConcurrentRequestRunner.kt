@@ -15,6 +15,9 @@ import java.util.concurrent.atomic.AtomicInteger
 
 private val DEFAULT_TIMEOUT: Duration = Duration.ofSeconds(30)
 
+/** A pool of 110 connections needs several seconds after startup before all of them are open. */
+private val DEFAULT_POOL_FILL_TIMEOUT: Duration = Duration.ofSeconds(30)
+
 /**
  * How long a finished run waits for its worker threads to end.
  *
@@ -33,11 +36,17 @@ private val TERMINATION_GRACE: Duration = Duration.ofSeconds(TEST_STATEMENT_TIME
  * - a pool that is not filled to its configured size, which would open connections one after another
  *   while the requests wait.
  *
+ * The count of open runs belongs to one runner instance. Runs that overlap must be started through
+ * the same instance; a second runner on the same pool does not see them.
+ *
  * [threadFactory] exists so that a test can hold one worker back and observe the start gate.
+ * [poolFillTimeout] is separate from the timeout of a run, so that a short run timeout does not fail
+ * because the first run of a JVM has to wait for the pool.
  */
 class ConcurrentRequestRunner(
     private val dataSource: HikariDataSource,
     private val threadFactory: ThreadFactory = Executors.defaultThreadFactory(),
+    private val poolFillTimeout: Duration = DEFAULT_POOL_FILL_TIMEOUT,
 ) {
     /** Tasks of runs whose worker threads have not all ended yet. */
     private val openTasks = AtomicInteger()
@@ -82,8 +91,8 @@ class ConcurrentRequestRunner(
      *
      * @throws IllegalArgumentException when [tasks] is empty, or when [tasks] together with the tasks of
      *   runs that are still open are more than [maxConcurrency]
-     * @throws IllegalStateException when the pool is not filled or the workers do not reach the start
-     *   gate within [timeout]
+     * @throws IllegalStateException when the pool is not filled within the pool fill timeout or the
+     *   workers do not reach the start gate within [timeout]
      */
     fun <T> start(
         tasks: List<() -> T>,
@@ -92,12 +101,13 @@ class ConcurrentRequestRunner(
         require(tasks.isNotEmpty()) { "At least one task is required" }
         reserveCapacity(tasks.size)
         val executor = executorReturningCapacity(tasks.size)
-        val deadline = System.nanoTime() + timeout.toNanos()
         val ready = CountDownLatch(tasks.size)
         val startGate = CountDownLatch(1)
         var started = false
         try {
-            awaitFilledPool(required = tasks.size, deadline = deadline)
+            awaitFilledPool(required = tasks.size)
+            // The run's timeout starts only now: waiting for the pool is not part of the run.
+            val deadline = System.nanoTime() + timeout.toNanos()
             val futures =
                 tasks.map { task ->
                     executor.submit(
@@ -163,14 +173,11 @@ class ConcurrentRequestRunner(
      * has not taken its connections yet, so the same idle connections would be counted for both runs.
      * In a full pool the capacity check already guarantees a connection for every open task.
      */
-    private fun awaitFilledPool(
-        required: Int,
-        deadline: Long,
-    ) {
+    private fun awaitFilledPool(required: Int) {
         val pool = checkNotNull(dataSource.hikariPoolMXBean) { "Connection pool has not been started" }
         val poolSize = dataSource.maximumPoolSize
         awaitUntil(
-            timeout = Duration.ofNanos(remainingNanos(deadline)),
+            timeout = poolFillTimeout,
             describeFailure = {
                 "Pool holds ${pool.totalConnections} of $poolSize connections, ${pool.idleConnections} idle, " +
                     "for $required concurrent tasks"
