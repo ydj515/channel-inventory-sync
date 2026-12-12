@@ -1,0 +1,238 @@
+# API 계약
+
+> 상태: 작성자 승인. README "API" 섹션이 이 문서를 요약합니다.
+
+[문제 정의와 설계](design.md)의 "도메인 가정"과 "범위 판단"의 예약 수신 API를 HTTP 계약으로 옮긴 문서입니다. 둘이 다르면 설계 문서가 우선합니다.
+
+설계 문서에 없던 다음 3가지는 이 문서에서 정했습니다.
+
+- 재고 기반 거절(`SOLD_OUT`, `INVENTORY_NOT_OPEN`)은 4xx가 아니라 200으로 반환합니다.
+- `OVERBOOKING_DETECTED` 알림은 연박이어도 예약 1건당 1개입니다.
+- 취소는 `DELETE`가 아니라 `POST .../cancel`입니다.
+
+## 공통
+
+- 형식은 JSON(`application/json`)이고, 날짜는 숙소 현지 기준 `YYYY-MM-DD`입니다.
+- 채널 인증은 게이트웨이 책임으로 가정하므로 이 API에는 인증 헤더가 없습니다.
+- 값이 없는 필드는 응답에서 뺍니다(`null`을 보내지 않음).
+- 응답 본문에는 요청 시각처럼 호출마다 달라지는 값을 넣지 않습니다. 같은 키의 재전송이 같은 응답을 받아야 하기 때문입니다.
+
+### HTTP 상태 코드
+
+| 코드 | 의미 | 예약 행·재고 변화 |
+| --- | --- | --- |
+| 200 | 처리 결과 반환. 확정, 거절, 취소 모두 200이며 결과는 본문의 `result`로 구분 | 결과에 따름 |
+| 400 | 요청 자체가 잘못됨 (입력 경계, 필수 필드 누락, 없는 객실 타입) | 없음 |
+| 404 | 등록되지 않은 채널 코드 | 없음 |
+| 409 | 확정된 키로 다른 페이로드 전송 | 없음 |
+| 5xx | 서버 오류. 정상 경로에서는 나오지 않아야 함 (핵심 시나리오의 "5xx 0건") | 롤백 |
+
+재고 기반 거절(`SOLD_OUT`, `INVENTORY_NOT_OPEN`)을 4xx가 아니라 200으로 두는 이유는 다음과 같습니다.
+
+- 거절은 요청 오류가 아니라 "그 시점 재고에 대한 정상 답"입니다.
+- 4xx/5xx를 재시도 신호로 쓰는 채널 클라이언트가 거절을 오류로 오인하지 않습니다.
+- 409를 "페이로드 불일치" 하나에만 쓰면, 채널이 상태 코드만 보고 연동 버그를 구분할 수 있습니다.
+
+### 오류 응답 (400, 404, 409)
+
+RFC 9457 Problem Details 형식에 `code` 필드를 더합니다.
+
+```json
+{
+  "type": "about:blank",
+  "title": "Bad Request",
+  "status": 400,
+  "detail": "checkOut must be after checkIn",
+  "code": "INVALID_STAY_RANGE"
+}
+```
+
+| `code` | 상태 | 조건 |
+| --- | --- | --- |
+| `VALIDATION_FAILED` | 400 | 필수 필드 누락, 형식 오류 |
+| `INVALID_STAY_RANGE` | 400 | `checkIn >= checkOut` (0박 이하) |
+| `STAY_TOO_LONG` | 400 | 숙박일 수가 `reservation.max-nights`(기본 30)를 넘음 |
+| `UNKNOWN_ROOM_TYPE` | 400 | 등록되지 않은 `roomTypeCode` |
+| `UNKNOWN_CHANNEL` | 404 | 등록되지 않은 `channelCode` |
+| `PAYLOAD_MISMATCH` | 409 | 확정된 키에 `roomTypeCode`, `checkIn`, `checkOut` 중 하나가 다른 생성 요청 |
+
+입력 검증은 진입 패턴보다 먼저 수행하므로 400과 404는 키 행을 만들지 않습니다.
+
+## 예약 생성
+
+```http
+POST /api/v1/channels/{channelCode}/reservations
+```
+
+```json
+{
+  "channelReservationId": "OTA_A-20261225-0001",
+  "roomTypeCode": "GN-DLX-DBL",
+  "checkIn": "2026-12-25",
+  "checkOut": "2026-12-27"
+}
+```
+
+- 멱등키는 (`channelCode`, `channelReservationId`)입니다.
+- 페이로드 해시는 `roomTypeCode`, `checkIn`, `checkOut`을 정규화한 문자열의 SHA-256입니다. 409 판정에만 씁니다.
+- 채널 유형(사전 확보형, 통보형)은 요청이 아니라 채널 설정에서 읽습니다.
+
+### 응답 본문
+
+| 필드 | 값 | 포함 조건 |
+| --- | --- | --- |
+| `channelCode`, `channelReservationId` | 요청 키 | 항상 |
+| `result` | `CONFIRMED` 또는 `REJECTED` | 항상 |
+| `reason` | `SOLD_OUT`, `INVENTORY_NOT_OPEN`, `ALREADY_CANCELLED` | `REJECTED`일 때 |
+| `failedStayDate` | 처음 실패한 숙박일 | `SOLD_OUT`, `INVENTORY_NOT_OPEN`일 때 |
+| `status` | `CONFIRMED` 또는 `CANCELLED` | 예약이 저장되어 있을 때 |
+| `roomTypeCode`, `checkIn`, `checkOut` | 저장된 예약 값 | 저장된 행에 객실 정보가 있을 때 |
+
+`status`는 외부 상태 두 가지만 씁니다. `CANCELLED_BEFORE_CREATE`는 `CANCELLED`로 바꿔 내보내고, 오버부킹 표시는 노출하지 않습니다 (불변 규칙 11).
+
+### 결과 매트릭스
+
+| 상황 | 사전 확보형 | 통보형 |
+| --- | --- | --- |
+| 새 키, 전 숙박일 재고 있음 | `CONFIRMED` | `CONFIRMED` |
+| 새 키, 어느 날짜든 매진 | `REJECTED` / `SOLD_OUT`, 키 행 롤백 | `CONFIRMED`, 내부에서 오버부킹 감지 |
+| 새 키, 재고 행 없는 날짜 포함 | `REJECTED` / `INVENTORY_NOT_OPEN`, 키 행 롤백 | `CONFIRMED`, 내부에서 `INVENTORY_NOT_OPEN` 감지 |
+| 기존 `CONFIRMED`, 같은 해시 | 저장된 확정 응답 | 저장된 확정 응답 |
+| 기존 `CONFIRMED`, 다른 해시 | 409 `PAYLOAD_MISMATCH` | 409 `PAYLOAD_MISMATCH` |
+| 기존 `CANCELLED` 또는 `CANCELLED_BEFORE_CREATE` | `REJECTED` / `ALREADY_CANCELLED` (해시 비교 안 함) | 같음 |
+
+통보형 응답은 오버부킹 여부와 관계없이 `CONFIRMED`입니다. 설계 문서의 "통보형은 항상 수신 확인"을 이 값으로 표현합니다. 단, 이미 취소된 키는 상태 기반 판단이므로 두 유형 모두 `ALREADY_CANCELLED`입니다.
+
+### 예시
+
+확정:
+
+```json
+{
+  "channelCode": "DIRECT",
+  "channelReservationId": "D-0001",
+  "result": "CONFIRMED",
+  "status": "CONFIRMED",
+  "roomTypeCode": "GN-DLX-DBL",
+  "checkIn": "2026-12-25",
+  "checkOut": "2026-12-27"
+}
+```
+
+재고 기반 거절 (예약이 저장되지 않으므로 `status`가 없음):
+
+```json
+{
+  "channelCode": "DIRECT",
+  "channelReservationId": "D-0002",
+  "result": "REJECTED",
+  "reason": "SOLD_OUT",
+  "failedStayDate": "2026-12-26"
+}
+```
+
+취소 선도착 뒤 늦은 생성 (선도착 행에는 객실 정보가 없음):
+
+```json
+{
+  "channelCode": "DIRECT",
+  "channelReservationId": "D-0003",
+  "result": "REJECTED",
+  "reason": "ALREADY_CANCELLED",
+  "status": "CANCELLED"
+}
+```
+
+## 예약 취소
+
+```http
+POST /api/v1/channels/{channelCode}/reservations/{channelReservationId}/cancel
+```
+
+요청 본문은 없습니다. `DELETE`를 쓰지 않는 이유는 두 가지입니다. 예약 행을 지우지 않고(불변 규칙 6), 생성보다 먼저 도착한 취소처럼 아직 없는 예약에도 기록을 남겨야 하기 때문입니다.
+
+| 상황 | 동작 | 응답 |
+| --- | --- | --- |
+| 새 키 (취소 선도착) | `CANCELLED_BEFORE_CREATE` 행 기록, 재고 변화 없음 | 200, `status: CANCELLED` |
+| 기존 `CONFIRMED` | `CANCELLED`로 전이, 재고 복구, Outbox 기록 | 200, `status: CANCELLED` |
+| 기존 취소 상태 | 변화 없음 | 200, 기존 취소 응답 |
+
+응답 본문은 `channelCode`, `channelReservationId`, `status`와 저장된 객실 정보입니다. 객실 정보는 선도착 행이면 빠집니다. 같은 키의 취소는 몇 번을 보내도 같은 본문을 받습니다.
+
+```json
+{
+  "channelCode": "OTA_A",
+  "channelReservationId": "OTA_A-20261225-0001",
+  "status": "CANCELLED",
+  "roomTypeCode": "GN-DLX-DBL",
+  "checkIn": "2026-12-25",
+  "checkOut": "2026-12-27"
+}
+```
+
+## 내부 이벤트 계약
+
+채널과 운영자에게 나가는 메시지는 Outbox를 거쳐 포트로 전달됩니다. 실제 OTA 연동은 범위 밖이므로, 테스트는 이 포트의 fake 구현으로 내용을 검증합니다.
+
+### 채널 재고 스냅샷 (`ChannelInventoryPort`)
+
+재고 행이 바뀔 때마다 대상 채널마다 하나씩 기록합니다.
+
+| 필드 | 값 |
+| --- | --- |
+| `channelCode` | 대상 채널 |
+| `roomTypeCode`, `stayDate` | 재고 단위 |
+| `available` | `UPDATE ... RETURNING`의 `GREATEST(total - sold, 0)` |
+| `version` | 같은 `RETURNING`의 재고 행 버전 |
+
+수신 측은 자기가 가진 버전보다 낮은 스냅샷을 무시합니다.
+
+### 오버부킹 알림 (`OpsAlertPort`)
+
+Outbox 이벤트 유형은 `OVERBOOKING_DETECTED`이고, 통보형 예약 1건당 1개를 기록합니다. 연박 중 여러 날짜가 초과되어도 예약 하나에 알림 하나입니다. 운영자가 처리하는 단위가 예약이기 때문입니다.
+
+| 필드 | 값 | 채우는 시점 |
+| --- | --- | --- |
+| `channelCode`, `channelReservationId` | 감지된 예약 | 기록 시 |
+| `roomTypeCode`, `checkIn`, `checkOut` | 예약 객실과 기간 | 기록 시 |
+| `dates[]` | 감지된 날짜별 `stayDate`, `kind`(`OVERSOLD` 또는 `INVENTORY_NOT_OPEN`), `oversoldBy`(`OVERSOLD`일 때 `sold - total`) | 기록 시 |
+| `detectedAt` | 감지 시각 (지표용) | 기록 시 |
+| `candidates[]` | 재배정 후보의 `roomTypeCode`, `grade`, `minAvailable`(전 숙박일 중 최소 잔여). 등급 순. 없으면 빈 배열이고 화면에 "후보 없음"으로 표시 | 발행 시 조회 (구현 규칙 9) |
+
+후보는 같은 지점의 상위 등급 중 전 숙박일에 잔여가 있는 타입만 고르며, 재고를 점유하지 않습니다.
+
+## 조회 API
+
+작업 06에서 구현하고 확정합니다. 지금은 이름만 정해 둡니다.
+
+| 엔드포인트 | 용도 |
+| --- | --- |
+| `GET /api/v1/inventory?roomTypeCode=&from=&to=` | 재고 현황 (설계 문서 "관리자 화면 제외, 재고 조회 API 하나") |
+| `GET /api/v1/ops/metrics` | 감지 지연, 차단 지연 지표 |
+
+## 시나리오별 기대 응답
+
+테스트가 확인할 응답을 [검증 시나리오](scenarios.md) 이름으로 정리했습니다.
+
+| 시나리오 | 기대 응답 |
+| --- | --- |
+| 사전 확보형 오버부킹 0건 | 200 `CONFIRMED` 10건, 200 `REJECTED`/`SOLD_OUT` 90건, 그 외 0건 |
+| 통보형 초과 감지와 알림 | 200 `CONFIRMED` 5건. `OVERBOOKING_DETECTED` 3건, 각 이벤트에 예약·채널·`dates[]` 포함. 스냅샷 `available` 0 |
+| 재배정 후보 제안 | 후보 조회 결과가 등급 순이거나 빈 목록 |
+| 알림의 재배정 후보 | 발행된 알림의 `candidates`가 발행 시점 재고 기준 등급 순이거나 빈 배열 |
+| 유형 혼합 | 200 `REJECTED`/`SOLD_OUT` |
+| 거절 시 롤백 | 200 `REJECTED`/`SOLD_OUT`, 키 행·재고 변화·Outbox 없음 |
+| 동시 중복 멱등성 | 200 `CONFIRMED` 5건, 본문 모두 같음 |
+| 생성·취소 동시 도착 | 생성은 `CONFIRMED` 또는 `ALREADY_CANCELLED`, 취소는 `status: CANCELLED`. 최종 상태 취소, 재고 원래 값 |
+| 순차 재전송 멱등성 | 200 `CONFIRMED` 5건, 본문 모두 같음 |
+| 페이로드 불일치 | 409 `PAYLOAD_MISMATCH` |
+| 취소 선도착 | 취소 200 `status: CANCELLED`, 뒤늦은 생성 200 `REJECTED`/`ALREADY_CANCELLED` |
+| 취소 후 늦은 중복 생성 | 200 `REJECTED`/`ALREADY_CANCELLED` |
+| 중복 취소 | 200 `status: CANCELLED` 3건, 본문 모두 같음 |
+| 입력 경계 | 400 `INVALID_STAY_RANGE` 또는 `STAY_TOO_LONG` |
+| 미개방 날짜 (사전 확보형) | 200 `REJECTED`/`INVENTORY_NOT_OPEN` |
+| 미개방 날짜 (통보형) | 200 `CONFIRMED`, 알림 1건(`kind: INVENTORY_NOT_OPEN`) |
+| 초과 상태의 취소 | 200 `status: CANCELLED`, 스냅샷 `available`은 여전히 0 |
+| 미개방 날짜가 섞인 연박 취소 | 생성 200 `CONFIRMED`, 알림 1건(둘째 날 `kind: INVENTORY_NOT_OPEN`). 취소 200 `status: CANCELLED` |
+| 연박 원자성 | 200 `REJECTED`/`SOLD_OUT`, `failedStayDate`는 둘째 날 |
+| 거절의 재평가 | 첫 요청 `SOLD_OUT`, 재고가 생긴 뒤 같은 키 요청 `CONFIRMED` |
