@@ -1,0 +1,7 @@
+version: 1
+base: true
+languages: [kotlin]
+frameworks: [spring, thymeleaf]
+builds: [gradle]
+tools: [detekt, ktlint, konsist, kover]
+runtimes: [mise]
