@@ -1,0 +1,109 @@
+package com.channelsync.reservation.scenario
+
+import com.channelsync.reservation.support.CreateRequest
+import com.channelsync.reservation.support.DELUXE_DOUBLE
+import com.channelsync.reservation.support.DIRECT
+import com.channelsync.reservation.support.DatabaseFixture
+import com.channelsync.reservation.support.DeadlockInjector
+import com.channelsync.reservation.support.IntegrationTest
+import com.channelsync.reservation.support.InventoryRow
+import com.channelsync.reservation.support.ReservationApi
+import com.channelsync.reservation.support.StayDateRow
+import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.BeforeEach
+import org.junit.jupiter.api.Test
+import org.springframework.beans.factory.annotation.Autowired
+import org.springframework.beans.factory.annotation.Value
+import java.time.LocalDate
+import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+private val CHECK_IN: LocalDate = LocalDate.of(2027, 4, 1)
+private val CHECK_OUT: LocalDate = CHECK_IN.plusDays(2)
+private val STAY: List<LocalDate> = stayDatesOf(CHECK_IN, CHECK_OUT)
+
+private const val TOTAL = 5
+private const val SOLD_BEFORE = 2
+
+/**
+ * Not a scenario of docs/scenarios.md. Rule 3 keeps a retry of deadlocked transactions (40P01) as a
+ * safety net, bounded and outside the transaction boundary. The scenarios never deadlock, so the
+ * [DeadlockInjector] raises a real 40P01 inside the application's transaction.
+ *
+ * - A retry inside the transaction runs into the aborted transaction (25P02) and answers 5xx.
+ * - A retry that captures the received time again would store a time after the first attempt.
+ * - An unbounded retry never answers; one that gives up must leave nothing behind.
+ */
+@IntegrationTest
+class DeadlockRetryIntegrationTest(
+    @Autowired private val fixture: DatabaseFixture,
+    @Autowired private val injector: DeadlockInjector,
+    @Value("\${local.server.port}") port: Int,
+    @Value("\${reservation.deadlock-retry.max-attempts:3}") private val maxAttempts: Int,
+) {
+    private val api = ReservationApi(port)
+    private val request = CreateRequest("D-0001", DELUXE_DOUBLE, CHECK_IN, CHECK_OUT)
+
+    @BeforeEach
+    fun resetDatabase() {
+        fixture.reset()
+        STAY.forEach { fixture.openInventory(DELUXE_DOUBLE, it, total = TOTAL, sold = SOLD_BEFORE) }
+    }
+
+    @AfterEach
+    fun disarmInjector() {
+        injector.disarm()
+    }
+
+    @Test
+    fun `retries a create that hit a deadlock in a new transaction and keeps the first received time`() {
+        injector.arm(failures = 1)
+
+        val response = api.create(DIRECT, request)
+
+        assertOk(confirmedBody(DIRECT, request), response)
+        assertEquals(1 + STAY.size, injector.inventoryCalls, "the failed update, then each night once")
+        STAY.forEach { assertEquals(InventoryRow(TOTAL, SOLD_BEFORE + 1, 1), fixture.inventory(DELUXE_DOUBLE, it)) }
+        assertEquals(STAY.map { StayDateRow(it, true, 1) }, fixture.stayDates(DIRECT, request.channelReservationId))
+        assertSameSnapshots(
+            STAY.flatMap { snapshotsOfChange(fixture.channelCodes(), DELUXE_DOUBLE, it, 1, TOTAL - SOLD_BEFORE - 1) },
+            fixture.snapshots(),
+        )
+        val failedAt = assertNotNull(injector.firstFailureAt)
+        val receivedAt = assertNotNull(fixture.receivedAt(DIRECT, request.channelReservationId))
+        assertTrue(receivedAt < failedAt, "received at $receivedAt, after the first attempt failed at $failedAt")
+    }
+
+    @Test
+    fun `retries a cancel that hit a deadlock in a new transaction`() {
+        assertOk(confirmedBody(DIRECT, request), api.create(DIRECT, request))
+        injector.arm(failures = 1)
+
+        val response = api.cancel(DIRECT, request.channelReservationId)
+
+        assertOk(cancelledBody(DIRECT, request.channelReservationId, stored = request), response)
+        assertEquals(1 + STAY.size, injector.inventoryCalls, "the failed update, then each night once")
+        assertEquals("CANCELLED", fixture.reservation(DIRECT, request.channelReservationId)?.status)
+        STAY.forEach { assertEquals(InventoryRow(TOTAL, SOLD_BEFORE, 2), fixture.inventory(DELUXE_DOUBLE, it)) }
+        assertEquals(STAY.size * 2 * fixture.channelCodes().size, fixture.snapshots().size)
+    }
+
+    @Test
+    fun `gives up after the configured attempts and leaves nothing behind`() {
+        injector.arm(failures = Int.MAX_VALUE)
+
+        val response = api.create(DIRECT, request)
+
+        assertTrue(response.status in SERVER_ERRORS, "expected a server error, got $response")
+        assertEquals(maxAttempts, injector.inventoryCalls, "one failed update per attempt")
+        assertNull(fixture.reservation(DIRECT, request.channelReservationId))
+        STAY.forEach { assertEquals(InventoryRow(TOTAL, SOLD_BEFORE, 0), fixture.inventory(DELUXE_DOUBLE, it)) }
+        assertEquals(0, fixture.outboxRowCount())
+    }
+
+    private companion object {
+        val SERVER_ERRORS = 500..599
+    }
+}

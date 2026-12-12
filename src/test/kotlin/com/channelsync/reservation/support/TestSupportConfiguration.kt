@@ -1,6 +1,8 @@
 package com.channelsync.reservation.support
 
 import com.zaxxer.hikari.HikariDataSource
+import org.springframework.beans.factory.ObjectProvider
+import org.springframework.beans.factory.config.BeanPostProcessor
 import org.springframework.boot.test.context.TestConfiguration
 import org.springframework.context.annotation.Bean
 import org.springframework.jdbc.core.simple.JdbcClient
@@ -17,4 +19,15 @@ class TestSupportConfiguration {
     @Bean
     fun concurrentRequestRunner(dataSource: DataSource): ConcurrentRequestRunner =
         ConcurrentRequestRunner(dataSource.unwrap(HikariDataSource::class.java))
+
+    @Bean
+    fun deadlockInjector(jdbcClient: JdbcClient): DeadlockInjector = DeadlockInjector(jdbcClient)
+
+    companion object {
+        /** Static, so that the post-processor exists before the beans it wraps are created. */
+        @Bean
+        @JvmStatic
+        fun deadlockInjectingPostProcessor(injector: ObjectProvider<DeadlockInjector>): BeanPostProcessor =
+            DeadlockInjectingPostProcessor(injector)
+    }
 }
