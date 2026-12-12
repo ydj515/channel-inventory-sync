@@ -1,5 +1,6 @@
 package com.channelsync.reservation.application.reservation.port.out
 
+import com.channelsync.reservation.domain.reservation.model.ChannelType
 import com.channelsync.reservation.domain.reservation.model.InventoryChange
 import com.channelsync.reservation.domain.reservation.model.ReservationKey
 import com.channelsync.reservation.domain.reservation.model.ReservationStatus
@@ -9,7 +10,8 @@ import java.time.LocalDate
 
 /** Registered channels and room types, read to validate a request before the entry pattern. */
 interface ReferenceDataPort {
-    fun channelExists(channelCode: String): Boolean
+    /** Type of the channel, or `null` when the code is not registered. */
+    fun channelType(channelCode: String): ChannelType?
 
     /** Id of the room type, or `null` when the code is not registered. */
     fun roomTypeId(roomTypeCode: String): Long?

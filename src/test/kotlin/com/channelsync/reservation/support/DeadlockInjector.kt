@@ -7,6 +7,7 @@ import org.springframework.beans.factory.config.BeanPostProcessor
 import org.springframework.jdbc.core.simple.JdbcClient
 import java.time.Instant
 import java.time.LocalDate
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
@@ -27,36 +28,44 @@ class DeadlockInjector(
     private val jdbcClient: JdbcClient,
 ) {
     private val failuresLeft = AtomicInteger()
-    private val calls = AtomicInteger()
+    private val passesLeft = AtomicInteger()
+    private val calls = CopyOnWriteArrayList<InventoryCall>()
     private val firstFailure = AtomicReference<Instant?>()
 
     @Volatile
     private var injectedState = DEADLOCK_DETECTED
 
-    /** Inventory updates that reached the ledger, failed or not, since the last [arm]. */
-    val inventoryCalls: Int
-        get() = calls.get()
+    /** Inventory updates that reached the ledger, failed or not, since the last [arm], in call order. */
+    val inventoryCalls: List<InventoryCall>
+        get() = calls.toList()
 
     /** Wall-clock time of the first injected failure since the last [arm], or `null` when none. */
     val firstFailureAt: Instant?
         get() = firstFailure.get()
 
-    /** Fails the next [failures] inventory updates with [sqlState]. [Int.MAX_VALUE] fails every one. */
+    /**
+     * Lets [passes] inventory updates through, then fails the next [failures] with [sqlState].
+     * [Int.MAX_VALUE] failures fail every one after that.
+     */
     fun arm(
         failures: Int,
         sqlState: String = DEADLOCK_DETECTED,
+        passes: Int = 0,
     ) {
         require(SQL_STATE.matches(sqlState)) { "Not a SQLState: $sqlState" }
-        calls.set(0)
+        calls.clear()
         firstFailure.set(null)
         injectedState = sqlState
+        passesLeft.set(passes)
         failuresLeft.set(failures)
     }
 
     fun disarm() = arm(0)
 
-    internal fun beforeInventoryUpdate() {
-        calls.incrementAndGet()
+    internal fun beforeInventoryUpdate(stayDate: LocalDate) {
+        val transactionId = jdbcClient.sql("SELECT txid_current()").query(Long::class.java).single()
+        calls += InventoryCall(stayDate, transactionId)
+        if (passesLeft.getAndUpdate { if (it > 0) it - 1 else 0 } > 0) return
         if (failuresLeft.getAndUpdate { if (it > 0) it - 1 else 0 } > 0) {
             firstFailure.compareAndSet(null, Instant.now())
             jdbcClient
@@ -65,6 +74,12 @@ class DeadlockInjector(
         }
     }
 }
+
+/** One inventory update the application started: the night, and the database transaction it ran in. */
+data class InventoryCall(
+    val stayDate: LocalDate,
+    val transactionId: Long,
+)
 
 const val DEADLOCK_DETECTED = "40P01"
 
@@ -91,7 +106,7 @@ private class InjectingInventoryPort(
         roomTypeId: Long,
         stayDate: LocalDate,
     ): InventoryChange? {
-        injector.getObject().beforeInventoryUpdate()
+        injector.getObject().beforeInventoryUpdate(stayDate)
         return delegate.deductIfAvailable(roomTypeId, stayDate)
     }
 
@@ -104,7 +119,7 @@ private class InjectingInventoryPort(
         roomTypeId: Long,
         stayDate: LocalDate,
     ): InventoryChange {
-        injector.getObject().beforeInventoryUpdate()
+        injector.getObject().beforeInventoryUpdate(stayDate)
         return delegate.restore(roomTypeId, stayDate)
     }
 }

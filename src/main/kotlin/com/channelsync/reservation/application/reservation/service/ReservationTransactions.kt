@@ -15,6 +15,7 @@ import com.channelsync.reservation.domain.reservation.exception.InventoryRejecti
 import com.channelsync.reservation.domain.reservation.exception.RequestViolation
 import com.channelsync.reservation.domain.reservation.exception.UnknownChannelException
 import com.channelsync.reservation.domain.reservation.model.ChannelReservationId
+import com.channelsync.reservation.domain.reservation.model.ChannelType
 import com.channelsync.reservation.domain.reservation.model.ReservationKey
 import com.channelsync.reservation.domain.reservation.model.ReservationStatus
 import com.channelsync.reservation.domain.reservation.model.RoomStay
@@ -54,7 +55,7 @@ class ReservationTransactions(
         val key = ReservationKey(command.channelCode, ChannelReservationId.of(command.channelReservationId))
         val stayRange = StayRange.of(command.checkIn, command.checkOut, stayLimits)
         val roomStay = RoomStay.of(command.roomTypeCode, stayRange)
-        requireChannel(command.channelCode)
+        val channelType = requireChannel(command.channelCode)
         val roomTypeId =
             referenceData.roomTypeId(command.roomTypeCode)
                 ?: throw InvalidReservationRequestException(
@@ -64,7 +65,7 @@ class ReservationTransactions(
 
         val reservationId = reservations.insertConfirmed(key, roomStay, roomTypeId, command.receivedAt)
         if (reservationId != null) {
-            deduct(key, reservationId, roomTypeId, stayRange)
+            deduct(key, channelType, reservationId, roomTypeId, stayRange)
             return CreateReservationResult.Confirmed(ReservationView(key, ReservationStatus.CONFIRMED, roomStay))
         }
 
@@ -114,17 +115,21 @@ class ReservationTransactions(
         return ReservationView(key, status, existing.roomStay)
     }
 
-    private fun requireChannel(channelCode: String) {
-        if (!referenceData.channelExists(channelCode)) throw UnknownChannelException(channelCode)
-    }
+    private fun requireChannel(channelCode: String): ChannelType =
+        referenceData.channelType(channelCode) ?: throw UnknownChannelException(channelCode)
 
     /**
      * Deducts one room per night in ascending date order (rule 3) and stops at the first night that has
      * none. Only then is the ledger asked whether that night exists, so a confirmation costs no extra
      * query (rule 4).
+     *
+     * Only a pre-reserve channel is refused. A notify channel has already sold the room, so a refusal
+     * would lose a sale it will not send again; until its handling exists (task 04) the request fails
+     * with a server error, which the channel retries.
      */
     private fun deduct(
         key: ReservationKey,
+        channelType: ChannelType,
         reservationId: Long,
         roomTypeId: Long,
         stayRange: StayRange,
@@ -132,10 +137,22 @@ class ReservationTransactions(
         val changes =
             stayRange.dates().map { stayDate ->
                 inventory.deductIfAvailable(roomTypeId, stayDate)
-                    ?: throw InventoryRejectedException(key, rejection(roomTypeId, stayDate), stayDate)
+                    ?: refuse(key, channelType, roomTypeId, stayDate)
             }
         reservations.recordDeductions(reservationId, changes)
         outbox.recordSnapshots(roomTypeId, changes)
+    }
+
+    private fun refuse(
+        key: ReservationKey,
+        channelType: ChannelType,
+        roomTypeId: Long,
+        stayDate: LocalDate,
+    ): Nothing {
+        check(channelType == ChannelType.PRE_RESERVE) {
+            "Notify channel ${key.channelCode} has no room on $stayDate; notify handling is not implemented yet"
+        }
+        throw InventoryRejectedException(key, rejection(roomTypeId, stayDate), stayDate)
     }
 
     private fun rejection(

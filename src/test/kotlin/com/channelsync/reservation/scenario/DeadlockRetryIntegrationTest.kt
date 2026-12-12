@@ -7,6 +7,7 @@ import com.channelsync.reservation.support.DIRECT
 import com.channelsync.reservation.support.DatabaseFixture
 import com.channelsync.reservation.support.DeadlockInjector
 import com.channelsync.reservation.support.IntegrationTest
+import com.channelsync.reservation.support.InventoryCall
 import com.channelsync.reservation.support.InventoryRow
 import com.channelsync.reservation.support.LOCK_NOT_AVAILABLE
 import com.channelsync.reservation.support.ReservationApi
@@ -18,6 +19,7 @@ import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.beans.factory.annotation.Value
 import java.time.LocalDate
 import kotlin.test.assertEquals
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -34,8 +36,9 @@ private const val SOLD_BEFORE = 2
  * safety net, bounded and outside the transaction boundary. The scenarios never deadlock, so the
  * [DeadlockInjector] raises a real 40P01 inside the application's transaction.
  *
- * - A retry inside the transaction runs into the aborted transaction (25P02), which carries the
- *   deadlock as its cause. The update count tells it apart: the failed night is called twice.
+ * - The deadlock is raised on the second night, after the first one was updated. A retry of the whole
+ *   transaction starts over from the first night in a new database transaction; a retry of the failed
+ *   statement alone, e.g. behind a savepoint, keeps the first night locked and runs in the same one.
  * - Only deadlocks are retried. Another failure, such as a lock that could not be taken (55P03), is
  *   answered at once.
  * - A retry that captures the received time again would store a time after the first attempt.
@@ -68,14 +71,14 @@ class DeadlockRetryIntegrationTest(
 
     @Test
     fun `retries a create that hit a deadlock in a new transaction and keeps the first received time`() {
-        injector.arm(failures = 1)
+        injector.arm(failures = 1, passes = 1)
         val retriesBefore = deadlockRetry.retries
 
         val response = api.create(DIRECT, request)
 
         assertOk(confirmedBody(DIRECT, request), response)
         assertEquals(1, deadlockRetry.retries - retriesBefore, "retries counted")
-        assertEquals(1 + STAY.size, injector.inventoryCalls, "the failed update, then each night once")
+        assertRetriedFromScratchInNewTransaction(injector.inventoryCalls)
         STAY.forEach { assertEquals(InventoryRow(TOTAL, SOLD_BEFORE + 1, 1), fixture.inventory(DELUXE_DOUBLE, it)) }
         assertEquals(STAY.map { StayDateRow(it, true, 1) }, fixture.stayDates(DIRECT, request.channelReservationId))
         assertSameSnapshots(
@@ -90,14 +93,14 @@ class DeadlockRetryIntegrationTest(
     @Test
     fun `retries a cancel that hit a deadlock in a new transaction`() {
         assertOk(confirmedBody(DIRECT, request), api.create(DIRECT, request))
-        injector.arm(failures = 1)
+        injector.arm(failures = 1, passes = 1)
         val retriesBefore = deadlockRetry.retries
 
         val response = api.cancel(DIRECT, request.channelReservationId)
 
         assertOk(cancelledBody(DIRECT, request.channelReservationId, stored = request), response)
         assertEquals(1, deadlockRetry.retries - retriesBefore, "retries counted")
-        assertEquals(1 + STAY.size, injector.inventoryCalls, "the failed update, then each night once")
+        assertRetriedFromScratchInNewTransaction(injector.inventoryCalls)
         assertEquals("CANCELLED", fixture.reservation(DIRECT, request.channelReservationId)?.status)
         STAY.forEach { assertEquals(InventoryRow(TOTAL, SOLD_BEFORE, 2), fixture.inventory(DELUXE_DOUBLE, it)) }
         assertEquals(STAY.size * 2 * fixture.channelCodes().size, fixture.snapshots().size)
@@ -111,7 +114,7 @@ class DeadlockRetryIntegrationTest(
         val response = api.create(DIRECT, request)
 
         assertTrue(response.status in SERVER_ERRORS, "expected a server error, got $response")
-        assertEquals(1, injector.inventoryCalls, "a single attempt")
+        assertEquals(1, injector.inventoryCalls.size, "a single attempt")
         assertEquals(0, deadlockRetry.retries - retriesBefore, "retries counted")
         assertNull(fixture.reservation(DIRECT, request.channelReservationId))
         STAY.forEach { assertEquals(InventoryRow(TOTAL, SOLD_BEFORE, 0), fixture.inventory(DELUXE_DOUBLE, it)) }
@@ -126,11 +129,22 @@ class DeadlockRetryIntegrationTest(
         val response = api.create(DIRECT, request)
 
         assertTrue(response.status in SERVER_ERRORS, "expected a server error, got $response")
-        assertEquals(maxAttempts, injector.inventoryCalls, "one failed update per attempt")
+        val calls = injector.inventoryCalls
+        assertEquals(maxAttempts, calls.size, "one failed update per attempt")
+        assertEquals(maxAttempts, calls.map { it.transactionId }.toSet().size, "one transaction per attempt")
         assertEquals(maxAttempts - 1L, deadlockRetry.retries - retriesBefore, "retries counted")
         assertNull(fixture.reservation(DIRECT, request.channelReservationId))
         STAY.forEach { assertEquals(InventoryRow(TOTAL, SOLD_BEFORE, 0), fixture.inventory(DELUXE_DOUBLE, it)) }
         assertEquals(0, fixture.outboxRowCount())
+    }
+
+    /** The first attempt updated the first night and failed on the second; the retry did both again. */
+    private fun assertRetriedFromScratchInNewTransaction(calls: List<InventoryCall>) {
+        assertEquals(STAY + STAY, calls.map { it.stayDate }, "nights updated, in call order")
+        val (first, retry) = calls.chunked(STAY.size).map { attempt -> attempt.map { it.transactionId }.toSet() }
+        assertEquals(1, first.size, "the first attempt runs in one transaction: $calls")
+        assertEquals(1, retry.size, "the retry runs in one transaction: $calls")
+        assertNotEquals(first, retry, "the retry must run in a new transaction: $calls")
     }
 
     private companion object {
