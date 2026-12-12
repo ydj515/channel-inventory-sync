@@ -8,10 +8,11 @@ import com.channelsync.reservation.support.DIRECT
 import com.channelsync.reservation.support.DatabaseFixture
 import com.channelsync.reservation.support.IntegrationTest
 import com.channelsync.reservation.support.InventoryRow
-import com.channelsync.reservation.support.InventoryRowLock
 import com.channelsync.reservation.support.LockWait
 import com.channelsync.reservation.support.LockWaitProbe
 import com.channelsync.reservation.support.ReservationApi
+import com.channelsync.reservation.support.RowLock
+import com.channelsync.reservation.support.SnapshotRow
 import com.channelsync.reservation.support.StoredReservation
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
@@ -91,6 +92,15 @@ class ReservationCancellationIntegrationTest(
         assertLedgerBack(version = 2)
     }
 
+    /**
+     * Two parts: cancels sent one after another, then cancels that arrive together.
+     *
+     * For the second part the test holds the reservation row with a plain row lock, so every cancel
+     * finds the key and has to wait in its locking read of the row (rule 1). When the lock is released
+     * the first cancel restores the rooms and the others read the cancelled row. An implementation that
+     * reads the row without FOR UPDATE lets all of them read it confirmed, and each one restores the
+     * rooms again.
+     */
     @Test
     fun `중복 취소`() {
         val id = request.channelReservationId
@@ -103,11 +113,19 @@ class ReservationCancellationIntegrationTest(
         // One deduction and one restore per date: version 2, the rooms sold before are back.
         assertLedgerBack(version = 2)
         val channels = fixture.channelCodes()
+        assertSameSnapshots(STAY.flatMap { deductedAndRestored(channels, it, firstVersion = 1) }, fixture.snapshots())
+
+        val together = request.copy(channelReservationId = "D-TOGETHER")
+        assertOk(confirmedBody(DIRECT, together), api.create(DIRECT, together))
+        val (waits, cancels) = cancelTogetherOnLockedRow(together.channelReservationId)
+
+        assertEquals(REPEATED_CANCELS, waits.size, "every cancel should wait on the reservation row: $waits")
+        waits.forEach { assertTrue(it.runs("for update"), "a cancel should wait in its locking read: $it") }
+        cancels.forEach { assertOk(cancelledBody(DIRECT, together.channelReservationId, stored = together), it) }
+        // A second deduction and a single restore: version 4.
+        assertLedgerBack(version = 4)
         assertSameSnapshots(
-            STAY.flatMap {
-                snapshotsOfChange(channels, DELUXE_DOUBLE, it, version = 1, available = TOTAL - SOLD_BEFORE - 1) +
-                    snapshotsOfChange(channels, DELUXE_DOUBLE, it, version = 2, available = TOTAL - SOLD_BEFORE)
-            },
+            STAY.flatMap { deductedAndRestored(channels, it, firstVersion = 1) + deductedAndRestored(channels, it, 3) },
             fixture.snapshots(),
         )
     }
@@ -158,6 +176,27 @@ class ReservationCancellationIntegrationTest(
         )
     }
 
+    private fun deductedAndRestored(
+        channels: Set<String>,
+        date: LocalDate,
+        firstVersion: Long,
+    ): List<SnapshotRow> =
+        snapshotsOfChange(channels, DELUXE_DOUBLE, date, firstVersion, available = TOTAL - SOLD_BEFORE - 1) +
+            snapshotsOfChange(channels, DELUXE_DOUBLE, date, firstVersion + 1, available = TOTAL - SOLD_BEFORE)
+
+    private fun cancelTogetherOnLockedRow(id: String): Pair<List<LockWait>, List<ApiResponse>> =
+        RowLock.onReservation(dataSource, DIRECT, id).use { lock ->
+            runner.start(List(REPEATED_CANCELS) { { api.cancel(DIRECT, id) } }).use { running ->
+                val waits =
+                    lock.releaseIfFails {
+                        lockWaitProbe.awaitWaitingBackends(expected = REPEATED_CANCELS)
+                        lockWaitProbe.lockWaits()
+                    }
+                lock.release()
+                waits to running.await().map { it.getOrThrow() }
+            }
+        }
+
     private data class Race(
         val lockHolderPid: Int,
         val lockWaits: List<LockWait>,
@@ -166,7 +205,7 @@ class ReservationCancellationIntegrationTest(
     )
 
     private fun createInFlightThenCancel(raced: CreateRequest): Race =
-        InventoryRowLock.acquire(dataSource, fixture.roomTypeId(DELUXE_DOUBLE), CHECK_IN).use { lock ->
+        RowLock.onInventory(dataSource, fixture.roomTypeId(DELUXE_DOUBLE), CHECK_IN).use { lock ->
             runner.start(listOf { api.create(DIRECT, raced) }).use { create ->
                 lock.releaseIfFails { lockWaitProbe.awaitWaitingBackends(expected = 1) }
                 runner.start(listOf { api.cancel(DIRECT, raced.channelReservationId) }).use { cancel ->

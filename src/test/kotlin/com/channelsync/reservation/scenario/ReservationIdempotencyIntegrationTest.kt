@@ -7,11 +7,11 @@ import com.channelsync.reservation.support.DIRECT
 import com.channelsync.reservation.support.DatabaseFixture
 import com.channelsync.reservation.support.IntegrationTest
 import com.channelsync.reservation.support.InventoryRow
-import com.channelsync.reservation.support.InventoryRowLock
 import com.channelsync.reservation.support.LockWait
 import com.channelsync.reservation.support.LockWaitProbe
 import com.channelsync.reservation.support.PARTNER
 import com.channelsync.reservation.support.ReservationApi
+import com.channelsync.reservation.support.RowLock
 import com.channelsync.reservation.support.STANDARD_DOUBLE
 import com.channelsync.reservation.support.StayDateRow
 import com.channelsync.reservation.support.StoredReservation
@@ -77,7 +77,7 @@ class ReservationIdempotencyIntegrationTest(
     @Test
     fun `동시 중복 멱등성`() {
         val (waits, results) =
-            InventoryRowLock.acquire(dataSource, fixture.roomTypeId(DELUXE_DOUBLE), CHECK_IN).use { lock ->
+            RowLock.onInventory(dataSource, fixture.roomTypeId(DELUXE_DOUBLE), CHECK_IN).use { lock ->
                 runner.start(List(DUPLICATES) { { api.create(DIRECT, request) } }).use { running ->
                     val waits =
                         try {
@@ -137,6 +137,44 @@ class ReservationIdempotencyIntegrationTest(
         assertEquals(partnerInventory, fixture.inventory(DELUXE_DOUBLE, partnerDate))
         assertEquals(partnerSnapshots, fixture.snapshots().filter { it.stayDate == partnerDate })
         STAY.forEach { assertEquals(SOLD_BEFORE, fixture.inventory(DELUXE_DOUBLE, it)?.sold) }
+    }
+
+    /**
+     * Not a scenario of docs/scenarios.md: rule 4 under contention. Two different reservations wait on
+     * the same held inventory row and deduct it one after the other. Each snapshot must carry the
+     * remainder its own update returned, so the second one announces one room less than the first.
+     * An implementation that reads the remainder before its update reads the same value in both and
+     * announces it twice.
+     */
+    @Test
+    fun `snapshots carry the remainder each update returned when two reservations wait on one row`() {
+        val first = request.copy(channelReservationId = "D-WAIT-1")
+        val second = request.copy(channelReservationId = "D-WAIT-2")
+
+        val (waits, results) =
+            RowLock.onInventory(dataSource, fixture.roomTypeId(DELUXE_DOUBLE), CHECK_IN).use { lock ->
+                runner.start(listOf({ api.create(DIRECT, first) }, { api.create(DIRECT, second) })).use { running ->
+                    val waits =
+                        lock.releaseIfFails {
+                            lockWaitProbe.awaitWaitingBackends(expected = 2)
+                            lockWaitProbe.lockWaits()
+                        }
+                    lock.release()
+                    waits to running.await().map { it.getOrThrow() }
+                }
+            }
+
+        waits.forEach { assertTrue(it.runs("update room_inventory"), "a create should wait in its deduction: $it") }
+        assertOk(confirmedBody(DIRECT, first), results[0])
+        assertOk(confirmedBody(DIRECT, second), results[1])
+        val channels = fixture.channelCodes()
+        assertSameSnapshots(
+            STAY.flatMap {
+                snapshotsOfChange(channels, DELUXE_DOUBLE, it, version = 1, available = TOTAL - SOLD_BEFORE - 1) +
+                    snapshotsOfChange(channels, DELUXE_DOUBLE, it, version = 2, available = TOTAL - SOLD_BEFORE - 2)
+            },
+            fixture.snapshots(),
+        )
     }
 
     /**

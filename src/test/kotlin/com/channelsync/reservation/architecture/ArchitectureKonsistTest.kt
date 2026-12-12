@@ -45,4 +45,26 @@ class ArchitectureKonsistTest {
             config.dependsOn(presentation, application, domain, infrastructure)
         }
     }
+
+    /**
+     * Rule 10: write transactions run in READ COMMITTED whatever the database default is. A waiter on an
+     * uncommitted key reads the committed row after the wait; REPEATABLE READ would end it with 40001.
+     */
+    @Test
+    fun `transactions declare READ COMMITTED instead of relying on the database default`() {
+        val transactional =
+            scope.functions().filter { it.hasAnnotationWithName("Transactional") } +
+                scope.classes().filter { it.hasAnnotationWithName("Transactional") }
+        assertTrue(transactional.isNotEmpty(), "No @Transactional declarations found")
+
+        val undeclared =
+            transactional
+                .filterNot { declaration ->
+                    declaration.annotations
+                        .single { it.name == "Transactional" }
+                        .text
+                        .contains("isolation = Isolation.READ_COMMITTED")
+                }.map { it.name }
+        assertTrue(undeclared.isEmpty(), "@Transactional without READ_COMMITTED: $undeclared")
+    }
 }

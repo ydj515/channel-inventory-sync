@@ -20,6 +20,7 @@ import com.channelsync.reservation.domain.reservation.model.RoomStay
 import com.channelsync.reservation.domain.reservation.model.StayLimits
 import com.channelsync.reservation.domain.reservation.model.StayRange
 import org.springframework.stereotype.Service
+import org.springframework.transaction.annotation.Isolation
 import org.springframework.transaction.annotation.Transactional
 
 /**
@@ -27,8 +28,10 @@ import org.springframework.transaction.annotation.Transactional
  * state of the key first (rule 2).
  *
  * Each call is one READ COMMITTED transaction (rule 10) that locks the key row, then inventory rows in
- * ascending date order, then writes the outbox (rule 3). Request validation happens before the entry
- * pattern, so a refused request leaves no key row.
+ * ascending date order, then writes the outbox (rule 3). The isolation level is set here rather than
+ * left to the database default: a waiter on an uncommitted key must read the committed row after the
+ * wait, which REPEATABLE READ would refuse with a serialization failure. Request validation happens
+ * before the entry pattern, so a refused request leaves no key row.
  */
 @Service
 class ReservationService(
@@ -43,7 +46,7 @@ class ReservationService(
      * @throws UnknownChannelException when the channel is not registered
      * @throws InventoryUnavailableException when a date has no room left; the whole transaction rolls back
      */
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     fun create(command: CreateReservationCommand): CreateReservationResult {
         val key = ReservationKey(command.channelCode, ChannelReservationId.of(command.channelReservationId))
         val stayRange = StayRange.of(command.checkIn, command.checkOut, stayLimits)
@@ -87,7 +90,7 @@ class ReservationService(
      * @throws InvalidReservationRequestException when the reservation number is invalid
      * @throws UnknownChannelException when the channel is not registered
      */
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     fun cancel(command: CancelReservationCommand): ReservationView {
         val key = ReservationKey(command.channelCode, ChannelReservationId.of(command.channelReservationId))
         requireChannel(command.channelCode)
