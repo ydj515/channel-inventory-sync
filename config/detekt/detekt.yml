@@ -1,0 +1,5 @@
+# Detekt 2.x removed build.maxIssues from the dev-standards template; any reported issue fails the build.
+# Default rules stay active through buildUponDefaultConfig in build.gradle.kts.
+config:
+  validation: true
+  warningsAsErrors: true
