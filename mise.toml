@@ -1,0 +1,78 @@
+# Tool versions are exact pins verified on this machine; Gradle comes from the wrapper.
+min_version = "2026.9.18"
+
+[tools]
+java = "temurin-21.0.13.1+2.0.LTS"
+
+[env]
+APP_ENV = "local"
+
+[settings]
+lockfile = true
+
+[tasks.lint]
+description = "Run static checks without tests"
+usage = '''
+about "mise run lint: Runs ktlint and detekt on main and test sources. Tests and Kover coverage are not run, so this is not the complete quality gate."
+'''
+# Explicit tasks instead of check -x test: koverVerify in check must not judge coverage without a test run.
+run = "./gradlew ktlintCheck detektMain detektTest"
+
+[tasks.format]
+description = "Format Kotlin sources with ktlint"
+usage = '''
+about "mise run format: Runs ktlintFormat and rewrites Kotlin and Kotlin DSL files in place. Review the diff afterwards."
+'''
+run = "./gradlew ktlintFormat"
+
+[tasks.test]
+description = "Run Gradle tests"
+usage = '''
+about "mise run test: Runs the Gradle test task. Integration tests start PostgreSQL with Testcontainers, so Docker must be running."
+'''
+run = "./gradlew test"
+
+[tasks.verify]
+description = "Run the Gradle quality gate"
+usage = '''
+about "mise run verify: Runs Gradle check: ktlint, detekt, all tests including Konsist, and the Kover line 80% / branch 70% gate. Docker must be running. Also available as mise run ci."
+'''
+alias = "ci"
+run = "./gradlew check"
+
+[tasks."guard:local"]
+description = "Check the default local environment"
+hide = true
+usage = '''
+about "Fails unless no environment is selected and APP_ENV=local. Blocks local service tasks otherwise."
+'''
+run = '''
+test -z "${MISE_ENV:-}" && test "${APP_ENV:-}" = local || {
+  echo "Local services require no selected environment and APP_ENV=local" >&2
+  exit 1
+}
+'''
+
+[tasks.dev]
+description = "Run the app with a Testcontainers PostgreSQL"
+usage = '''
+about "mise run dev: Starts the app through bootTestRun with a throwaway PostgreSQL container. Docker must be running; data is discarded on exit."
+'''
+depends = ["guard:local"]
+run = "./gradlew bootTestRun"
+
+[tasks."db:up"]
+description = "Start the local PostgreSQL from compose.yaml"
+usage = '''
+about "mise run db:up: Starts the compose PostgreSQL in the current Docker context and waits for its healthcheck. Data persists in a named volume."
+'''
+depends = ["guard:local"]
+run = "docker compose up -d --wait --wait-timeout 120 postgres"
+
+[tasks."db:down"]
+description = "Stop the local PostgreSQL"
+usage = '''
+about "mise run db:down: Stops and removes the compose containers. The data volume is kept."
+'''
+depends = ["guard:local"]
+run = "docker compose down"

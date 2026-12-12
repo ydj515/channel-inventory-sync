@@ -1,0 +1,22 @@
+services:
+  postgres:
+    image: ${POSTGRES_IMAGE:-postgres:17.9-alpine}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    environment:
+      # Local development defaults only; not used outside this machine.
+      POSTGRES_DB: ${POSTGRES_DB:-reservation}
+      POSTGRES_USER: ${POSTGRES_USER:-reservation}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-reservation}
+      TZ: ${TZ:-Asia/Seoul}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+
+volumes:
+  postgres_data:
