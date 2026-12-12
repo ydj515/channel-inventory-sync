@@ -122,6 +122,7 @@ class ReservationIdempotencyIntegrationTest(
 
     @Test
     fun `페이로드 불일치`() {
+        val otherCheckIn = request.copy(checkIn = CHECK_IN.plusDays(1))
         val otherDates = request.copy(checkOut = CHECK_OUT.plusDays(1))
         val otherRoomType = request.copy(roomTypeCode = STANDARD_DOUBLE)
         // Open what the other payloads would deduct, so that evaluating them as new reservations would
@@ -131,7 +132,9 @@ class ReservationIdempotencyIntegrationTest(
         assertOk(confirmedBody(DIRECT, request), api.create(DIRECT, request))
         val before = observeTables()
 
-        listOf(otherDates, otherRoomType).forEach { assertProblem(409, "PAYLOAD_MISMATCH", api.create(DIRECT, it)) }
+        listOf(otherCheckIn, otherDates, otherRoomType).forEach {
+            assertProblem(409, "PAYLOAD_MISMATCH", api.create(DIRECT, it))
+        }
 
         assertEquals(before, observeTables())
     }

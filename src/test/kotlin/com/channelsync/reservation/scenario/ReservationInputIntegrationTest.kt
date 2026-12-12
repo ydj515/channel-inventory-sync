@@ -147,14 +147,20 @@ class ReservationInputIntegrationTest(
     @Test
     fun `refuses dates that are not YYYY-MM-DD strings`() {
         val codes = """"channelReservationId":"D-0001","roomTypeCode":"$DELUXE_DOUBLE""""
-        val checkOut = """"checkOut":"$SECOND_NIGHT""""
-        listOf(
-            """"checkIn":${FIRST_NIGHT.toEpochDay()}""",
-            """"checkIn":[${FIRST_NIGHT.year},${FIRST_NIGHT.monthValue},${FIRST_NIGHT.dayOfMonth}]""",
-            """"checkIn":"${FIRST_NIGHT}T15:00"""",
-            """"checkIn":"${FIRST_NIGHT.year}-1-4"""",
-            """"checkIn":"2027-02-30"""",
-        ).forEach { assertProblem(400, "VALIDATION_FAILED", api.createWithBody(DIRECT, "{$codes,$it,$checkOut}")) }
+        val malformed: (LocalDate) -> List<String> = { date ->
+            listOf(
+                "${date.toEpochDay()}",
+                "[${date.year},${date.monthValue},${date.dayOfMonth}]",
+                "\"${date}T15:00\"",
+                "\"${date.year}-${date.monthValue}-${date.dayOfMonth}\"",
+                "\"2027-02-30\"",
+            )
+        }
+        // Each field on its own, the other one well formed, so that a lenient reader on either is caught.
+        val bodies =
+            malformed(FIRST_NIGHT).map { """{$codes,"checkIn":$it,"checkOut":"$SECOND_NIGHT"}""" } +
+                malformed(SECOND_NIGHT).map { """{$codes,"checkIn":"$FIRST_NIGHT","checkOut":$it}""" }
+        bodies.forEach { assertProblem(400, "VALIDATION_FAILED", api.createWithBody(DIRECT, it)) }
         assertNothingStored()
     }
 
