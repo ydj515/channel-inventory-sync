@@ -58,10 +58,10 @@ test -z "${MISE_ENV:-}" && test "${APP_ENV:-}" = local || {
 [tasks.dev]
 description = "Run the app with a Testcontainers PostgreSQL"
 usage = '''
-about "mise run dev: Starts the app through bootTestRun with a throwaway PostgreSQL container. Docker must be running; data is discarded on exit."
+about "mise run dev: Starts the app through bootTestRun with a throwaway PostgreSQL container and the scenario console at /demo. Docker must be running; data is discarded on exit."
 '''
 depends = ["guard:local"]
-run = "./gradlew bootTestRun"
+run = "./gradlew bootTestRun --args='--reservation.demo.enabled=true'"
 
 [tasks."db:up"]
 description = "Start the local PostgreSQL from compose.yaml"

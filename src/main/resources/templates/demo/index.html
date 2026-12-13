@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="ko" xmlns:th="http://www.thymeleaf.org">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>시나리오 콘솔</title>
+  <link rel="stylesheet" th:href="@{/vendor/pico.min.css}">
+  <script th:src="@{/vendor/htmx.min.js}" defer></script>
+  <style>
+    .layout { display: grid; grid-template-columns: minmax(22rem, 2fr) 3fr; gap: 1rem; align-items: start; }
+    .console article { margin-bottom: 0.75rem; padding: 0.75rem 1rem; }
+    .console article header { margin-bottom: 0.5rem; padding: 0.5rem 1rem; }
+    .console p, .console small { font-size: 0.85rem; }
+    .console button { width: 100%; margin-bottom: 0; padding: 0.4rem; }
+    .faults button { width: auto; padding: 0.2rem 0.6rem; font-size: 0.8rem; }
+    .failing { color: var(--pico-del-color); font-weight: bold; }
+    .result table { font-size: 0.8rem; }
+    #ops { width: 100%; height: calc(100vh - 2rem); border: 1px solid var(--pico-muted-border-color); position: sticky; top: 1rem; }
+    .htmx-request button { opacity: 0.5; }
+    @media (max-width: 900px) { .layout { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+<main class="container-fluid">
+  <div class="layout">
+    <div class="console">
+      <h1>시나리오 콘솔</h1>
+      <p><small>
+        버튼을 누르면 콘솔이 채널 역할을 맡아 실제 예약 API로 요청을 보냅니다. 결과는 옆의 운영 화면(읽기 전용)에서 확인합니다.
+        행을 지우지 않으므로 새 상황이 필요한 버튼은 아직 쓰지 않은 날짜를 하나씩 씁니다. 날짜를 다 쓰면 앱을 다시 시작하세요.
+      </small></p>
+
+      <article th:each="card : ${cards}">
+        <header><strong th:text="${card.title}">통보형 초과</strong></header>
+        <p th:text="${card.description}">설명</p>
+        <p><small>검증 시나리오: <span th:text="${#strings.listJoin(card.scenarioNames, ', ')}">-</span></small></p>
+        <button th:attr="hx-post=@{/demo/scenarios/{slug}(slug=${card.slug})}"
+                hx-target="#result" hx-swap="outerHTML" th:text="${card.title} + ' 실행'">실행</button>
+      </article>
+
+      <section th:fragment="faults" id="faults" class="faults">
+        <h2>채널 장애</h2>
+        <p><small>
+          장애를 켠 채널로 가는 재고 스냅샷은 실패하고, 발행기가 간격을 늘리며(최대 1분) 다시 보냅니다.
+          장애를 켠 채 '통보형 초과'를 누르면 운영 화면의 채널 차단이 "대기"로 남고, 끄면 재시도로 전달되어 차단으로 바뀝니다.
+          검증 시나리오: 동기화 무유실
+        </small></p>
+        <table>
+          <tbody>
+          <tr th:each="fault : ${faults}">
+            <td th:text="${fault.channelCode}">OTA_B</td>
+            <td th:classappend="${fault.failing} ? 'failing'" th:text="${fault.failing} ? '장애 중' : '정상'">정상</td>
+            <td>
+              <button th:attr="hx-post=@{/demo/channels/{code}/fault(code=${fault.channelCode},enabled=${!fault.failing})}"
+                      hx-target="#faults" hx-swap="outerHTML"
+                      th:text="${fault.failing} ? '장애 끄기' : '장애 켜기'">장애 켜기</button>
+            </td>
+          </tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section th:fragment="result" id="result" class="result">
+        <h2>실행 결과</h2>
+        <p th:if="${run == null}"><small>아직 실행한 시나리오가 없습니다.</small></p>
+        <th:block th:if="${run != null}">
+          <p>
+            <strong th:text="${run.scenario.slug}">notify-oversell</strong>
+            <span th:if="${run.stayDate != null}" th:text="'숙박일 ' + ${run.stayDate}">숙박일</span>
+          </p>
+          <p th:classappend="${!run.executed} ? 'failing'" th:text="${run.message}">메시지</p>
+          <table th:if="${!#lists.isEmpty(run.requests)}">
+            <thead>
+            <tr><th>요청</th><th>채널</th><th>예약번호</th><th>HTTP</th><th>결과</th></tr>
+            </thead>
+            <tbody>
+            <tr th:each="request : ${run.requests}">
+              <td th:text="${request.action}">CREATE</td>
+              <td th:text="${request.channelCode}">OTA_A</td>
+              <td th:text="${request.channelReservationId}">DEMO-1-01</td>
+              <td th:text="${request.reply.httpStatus}">200</td>
+              <td th:text="${request.outcome}">CONFIRMED</td>
+            </tr>
+            </tbody>
+          </table>
+        </th:block>
+      </section>
+    </div>
+
+    <iframe id="ops" src="/ops" title="운영 화면"></iframe>
+  </div>
+</main>
+<script>
+  // A run changed the ledger: reload the ops screen beside the console so that the grid shows it too.
+  document.addEventListener('htmx:afterSwap', function (event) {
+    if (event.detail.target.id === 'result') {
+      document.getElementById('ops').contentWindow.location.reload();
+    }
+  });
+</script>
+</body>
+</html>

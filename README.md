@@ -60,6 +60,16 @@ demo/notify-overbooking.sh
 - 그 뒤 http://localhost:8080/ops 에서 알림 3건, 재고 격자, 감지·차단 지연을 봅니다. 알림 목록은 5초마다 새로 고칩니다.
 - `docker compose down`으로 내립니다. 데이터는 볼륨에 남습니다.
 
+### 시나리오 콘솔 (mise와 Docker 필요)
+
+```bash
+mise run dev
+```
+
+- http://localhost:8080/demo 에서 버튼을 누르면 콘솔이 채널 역할로 예약 API에 실제 요청을 보내고, 옆에 띄운 운영 화면이 결과를 보여 줍니다. 버튼은 사전 확보형 폭주, 통보형 초과, 유형 혼합, 초과 예약 취소, 중복 재전송과 취소 선도착, 채널 장애 켜고 끄기입니다.
+- 시작할 때 일회용 PostgreSQL에 지점, 객실 타입 4개, 채널 4개, 오늘부터 14일치 재고를 넣습니다. 행을 지우지 않으므로 새 상황이 필요한 버튼은 아직 쓰지 않은 날짜를 하나씩 씁니다. 날짜를 다 쓰면 앱을 다시 시작합니다.
+- 콘솔은 `reservation.demo.enabled`(환경 변수 `RESERVATION_DEMO_ENABLED`)를 켠 앱에만 있습니다. 기본값은 꺼짐이고, `mise run dev`가 켭니다.
+
 ### 테스트 (mise와 Docker 필요)
 
 - [mise](https://mise.jdx.dev/) 2026.9.18 이상: JDK(Temurin 21.0.13.1)와 부하 테스트용 k6 2.4.0을 `mise.toml`과 `mise.lock`에 고정된 버전으로 설치합니다. Gradle은 wrapper를 씁니다.
@@ -84,7 +94,7 @@ mise run dev
 | `mise run verify` | 전체 품질 게이트. ktlint, detekt, 통합 테스트, Konsist, Kover(라인 80%, 분기 70%). CI도 같은 명령을 실행합니다. |
 | `mise run test` | 테스트만 실행 |
 | `mise run lint`, `mise run format` | ktlint와 detekt 검사, ktlint 자동 정렬 |
-| `mise run dev` | 일회용 PostgreSQL 컨테이너와 함께 앱을 `localhost:8080`에서 실행. 시드 데이터가 없고 종료하면 데이터가 사라집니다. 화면 시연은 위의 docker compose 경로를 씁니다. |
+| `mise run dev` | 일회용 PostgreSQL 컨테이너와 함께 앱을 `localhost:8080`에서 실행하고 시나리오 콘솔(`/demo`)을 켬. 시작할 때 시연 데이터를 넣고, 종료하면 데이터가 사라집니다. |
 | `mise run db:up`, `mise run db:down` | `compose.yaml`의 PostgreSQL만 띄움. 내릴 때는 앱 서비스도 함께 내림. 데이터는 볼륨에 남습니다. |
 | `mise run load:app`, `mise run load <L1\|L1B\|L2\|L3>` | 부하 테스트. 절차와 주의 사항은 [부하 테스트 실측](docs/load-test.md#다시-측정하기)에 있습니다. |
 
@@ -99,6 +109,7 @@ mise 없이 실행하려면 JDK 21을 설치한 뒤 `./gradlew check`로 같은 
 | `GET /api/v1/inventory?roomTypeCode=&from=&to=` | 재고 조회 (최대 31일) |
 | `GET /api/v1/ops/metrics` | 감지 지연, 차단 지연 지표 |
 | `GET /ops` | 운영 화면 (읽기 전용) |
+| `GET /demo` | 시나리오 콘솔. `reservation.demo.enabled`를 켠 앱에만 있음 |
 
 재고 기반 거절도 200으로 반환하고 결과는 본문의 `result`와 `reason`으로 구분합니다. 409는 확정된 키에 다른 페이로드가 온 경우에만 씁니다. 응답 형식, 오류 코드, 내부 이벤트는 [API 계약](docs/api-contract.md)에 있습니다.
 

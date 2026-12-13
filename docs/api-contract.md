@@ -277,6 +277,47 @@ Outbox 이벤트 유형은 `OVERBOOKING_DETECTED`이고, 통보형 예약 1건�
 
 `GET /ops`(`GET /`도 같은 화면)는 위 두 API와 같은 조회 서비스로 그리는 읽기 전용 화면입니다. 5초마다 알림 목록만 `GET /ops/alerts` 조각으로 다시 그립니다. 알림 목록은 최신 감지 순 50건이고, 취소된 초과 예약도 상태를 취소로 표시해 남깁니다. 재배정 후보는 발행된 알림의 `candidates[]`가 아니라 화면을 조회한 시점의 재고로 다시 계산합니다. 후보는 재고를 점유하지 않는 제안이므로 운영자가 판단하는 시점의 값을 보여 줍니다(구현 규칙 9).
 
+## 시나리오 콘솔
+
+`reservation.demo.enabled`(환경 변수 `RESERVATION_DEMO_ENABLED`, 기본 꺼짐)를 켠 앱에만 있는 시연용 경로입니다. 꺼진 앱에서는 아래 경로가 모두 404입니다. 콘솔은 채널 역할을 맡아 이 문서의 예약 생성·취소 API로 HTTP 요청을 보내므로, 결과는 위 계약을 그대로 따릅니다. 검증 시나리오는 [시나리오 콘솔](scenarios.md#시나리오-콘솔-작업-08)에 있습니다.
+
+| 엔드포인트 | 용도 |
+| --- | --- |
+| `GET /demo` | 콘솔 화면. 시나리오 버튼, 채널 장애 스위치, 운영 화면(`/ops`)을 함께 보여 줌 |
+| `POST /demo/scenarios/{scenario}` | 시나리오 실행. 결과를 화면 조각(HTML)으로 돌려줌 |
+| `POST /demo/channels/{channelCode}/fault?enabled=` | 채널 장애 켜기·끄기. 스위치 조각(HTML)을 돌려줌 |
+| `POST /demo/api/scenarios/{scenario}` | 시나리오 실행. 결과를 JSON으로 돌려줌 |
+| `POST /demo/api/channels/{channelCode}/fault?enabled=` | 채널 장애 켜기·끄기. `{"channelCode": "OTA_B", "failing": true}` |
+| `POST /demo/api/seed` | 시연 데이터 넣기. 앱 시작 때도 한 번 실행함. `{"from": "...", "to": "..."}` |
+
+- `{scenario}`는 `pre-reserve-burst`, `notify-oversell`, `mixed-types`, `cancel-overbooked`, `duplicate-and-early-cancel`입니다. 그 밖의 값과 시드에 없는 채널 코드는 404입니다.
+- 시드는 지점 `GN`, 객실 타입 4개, 채널 4개, 숙소 현지 날짜 기준 오늘부터 14일치 재고를 `demo/reset.sql`과 같은 값으로 넣습니다. 이미 있는 행은 건드리지 않습니다(`ON CONFLICT DO NOTHING`). 어떤 경로도 행을 지우지 않습니다(구현 규칙 6).
+- "쓰지 않은 날짜"는 시드한 14일 중 `GN-DLX-DBL`(2실) 재고 행의 버전이 0인 가장 이른 날짜입니다. 사전 확보형 폭주, 통보형 초과, 중복 재전송과 취소 선도착이 이 날짜를 씁니다. 유형 혼합은 가장 최근에 감지된 예약의 아직 초과된 날짜를, 초과 예약 취소는 가장 최근에 감지된 확정 초과 예약을 씁니다. 예약번호는 실행마다 새로 만듭니다(`DEMO-...`).
+- 시나리오는 한 번에 하나만 실행합니다. 실행 중에 온 요청과 쓸 날짜나 예약이 없는 요청은 아무것도 보내지 않고 `executed: false`와 안내 `message`를 돌려줍니다.
+- 장애를 켠 채널로 가는 스냅샷은 어댑터가 예외를 던지고, 발행기는 실패로 기록해 재시도합니다(구현 규칙 9). 장애 상태는 앱 메모리에만 있고 재시작하면 꺼집니다.
+
+실행 결과(JSON):
+
+```json
+{
+  "scenario": "notify-oversell",
+  "executed": true,
+  "stayDate": "2026-12-13",
+  "message": "2026-12-13: CONFIRMED 5건",
+  "requests": [
+    {
+      "action": "CREATE",
+      "channelCode": "OTA_B",
+      "channelReservationId": "DEMO-MJ4K2Q1A-1-01",
+      "httpStatus": 200,
+      "response": { "channelCode": "OTA_B", "channelReservationId": "DEMO-MJ4K2Q1A-1-01", "result": "CONFIRMED", "...": "..." }
+    }
+  ]
+}
+```
+
+- `stayDate`는 아무것도 보내지 않았으면 뺍니다. `requests[].response`는 예약 API가 돌려준 본문 그대로입니다.
+
 ## 시나리오별 기대 응답
 
 테스트가 확인할 응답을 [검증 시나리오](scenarios.md) 이름으로 정리했습니다.
