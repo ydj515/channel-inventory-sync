@@ -65,6 +65,7 @@
     .blocked { color: var(--green); }
     .pending { color: var(--amber); font-weight: 600; }
     .empty { padding: 22px 16px; color: var(--quiet); }
+    .guide { margin: 0; padding: 9px 16px; font-size: .8rem; color: var(--ink); background: #f7f9f9; border-bottom: 1px solid var(--line); }
 
     .grid-wrap { overflow-x: auto; }
     .grid-table td, .grid-table th { text-align: center; white-space: nowrap; padding: 8px 10px; }
@@ -104,13 +105,13 @@
            hx-trigger="every 5s" hx-swap="outerHTML">
     <div class="panel kpis" aria-label="처리 현황">
       <div class="kpi" th:classappend="${summary.openReservations > 0} ? 'bad' : 'ok'">
-        <span>옮겨야 할 초과 예약</span><b th:text="|${summary.openReservations}건|">3건</b>
+        <span>초과 예약</span><b th:text="|${summary.openReservations}건|">3건</b>
       </div>
       <div class="kpi">
         <span>영향받는 숙박일·객실</span><b th:text="|${summary.stays}곳|">1곳</b>
       </div>
       <div class="kpi" th:classappend="${summary.shortStays > 0} ? 'bad'">
-        <span>옮길 객실이 모자란 곳</span><b th:text="|${summary.shortStays}곳|">0곳</b>
+        <span>후보 객실이 모자란 곳</span><b th:text="|${summary.shortStays}곳|">0곳</b>
       </div>
       <div class="kpi" th:classappend="${#lists.isEmpty(summary.pendingChannels)} ? 'ok' : 'warn'">
         <span>판매 중지를 기다리는 채널</span>
@@ -122,8 +123,9 @@
       <div class="panel-head">
         <h2><span th:text="${demoRun == null} ? '최근 오버부킹 알림' : '이번 데모의 초과 예약'"></span>
           <small th:text="|${#lists.size(alerts)}건|"></small></h2>
-        <p class="note">숙박일과 객실 타입이 같은 예약을 묶어, 같은 지점의 상위 객실 중 숙박 기간 내내 남은 방과 비교합니다.</p>
+        <p class="note">같은 숙박일·객실의 초과 예약을 묶고, 같은 지점의 상위 객실 중 숙박 기간 내내 남은 방을 후보로 보여 줍니다.</p>
       </div>
+      <p class="guide" th:unless="${#lists.isEmpty(alerts)}">옮길 예약은 운영 정책(예약 시각, 채널 우선순위 등)에 따라 정하고, 재배정과 고객 연락은 객실 배정 시스템에서 합니다. 이 화면은 처리 결과를 기록하지 않으므로, 예약이 취소될 때만 상태가 바뀝니다.</p>
       <p class="empty" th:if="${#lists.isEmpty(alerts)}"
          th:text="${demoRun == null} ? '감지된 초과 예약이 없습니다.' : '이 실행에서 감지된 초과 예약이 없습니다.'"></p>
       <table class="work" th:unless="${#lists.isEmpty(alerts)}">
@@ -143,7 +145,7 @@
               <span class="tag wait" th:if="${group.needed > 0 and !#lists.isEmpty(group.pendingChannels)}"
                     th:text="|판매 중지 대기: ${#strings.listJoin(group.pendingChannels, ', ')}|"></span>
               <span class="target" th:if="${group.needed > 0}" th:classappend="${group.covered} ? 'covered' : 'short'">
-                옮길 곳
+                재배정 후보
                 <th:block th:if="${#lists.isEmpty(group.candidates)}">없음</th:block>
                 <th:block th:each="candidate, it : ${group.candidates}"><b th:text="${roomNames[candidate.roomTypeCode]}">Junior Suite</b>
                   <th:block th:text="|최소 잔여 ${candidate.minAvailable}실${it.last ? '' : ', '}|"></th:block></th:block>
@@ -156,7 +158,7 @@
           <td class="id" th:text="${alert.channelReservationId}">N-0005</td>
           <td th:text="${alert.channelCode}">OTA_B</td>
           <td th:text="${#temporals.format(alert.detectedAt.atZone(zone), 'MM-dd HH:mm:ss')}">12-13 20:26:32</td>
-          <td><span class="tag over">재배정 필요</span></td>
+          <td><span class="tag over">처리 대기</span></td>
           <td th:switch="${alert.alertDelivery.name()}">
             <span th:case="'DELIVERED'" class="blocked">전달됨</span>
             <span th:case="'FAILED'" class="pending">재시도 대기</span>
