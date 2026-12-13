@@ -14,6 +14,12 @@ interface OutboxDeliveryPort {
     fun lastId(): Long
 
     /**
+     * The database time of now. A poll is timed by it because a failure records its retry time on the
+     * same clock: comparing one clock with the other would shift every retry by their difference.
+     */
+    fun databaseNow(): Instant
+
+    /**
      * Up to [limit] rows due at [now], lowest id first: `PENDING`, or `FAILED` with a retry time at or
      * before [now]. Read anew from the lowest id on every call, never from a position remembered from an
      * earlier call: a row whose transaction committed late may have a lower id than rows already

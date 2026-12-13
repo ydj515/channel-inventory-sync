@@ -164,6 +164,32 @@ class SyncNoLossIntegrationTest(
     }
 
     /**
+     * The channel failed version 1, and version 2 of the same key is committed before the retry. Once
+     * the channel is back, the retry does not send the failed version again: it is superseded by version
+     * 2, which is delivered. The poll is timed by the database clock, as the scheduler times it.
+     */
+    @Test
+    fun `동기화 무유실 (4) 최신 버전이 FAILED가 된 뒤 어댑터 복구 (실패한 낡은 버전은 상위 버전으로 대체되고 다시 보내지 않음)`() {
+        openNights(NIGHT)
+        confirm(CreateRequest("D-0001", DELUXE_DOUBLE, NIGHT, SECOND_NIGHT))
+        channels.failChannel(OTA_A)
+
+        publisher.publishDueNow()
+
+        val failed = latestOf(OTA_A)
+        assertEquals(FAILED, failed.status, "$failed")
+        confirm(CreateRequest("D-0002", DELUXE_DOUBLE, NIGHT, SECOND_NIGHT))
+        channels.recover(OTA_A)
+
+        publisher.publishDue(assertNotNull(failed.nextRetryAt))
+
+        assertEquals(SUPERSEDED, rowOf(failed.id).status, "the failed version is not sent again")
+        assertEquals(1, channels.sendCalls.count { it.channelCode == OTA_A && it.version == 1L })
+        assertEquals(DELIVERED, latestOf(OTA_A).status)
+        assertEquals(snapshot(OTA_A, NIGHT, available = TOTAL - 2, version = 2), held(OTA_A, NIGHT))
+    }
+
+    /**
      * Two stale versions of a key are in the poll, and two higher ones are committed while it runs. The
      * first stale one is replaced by the highest, whose delivery fails; the second must not then be
      * replaced by the one in between, whose remainder is already stale. Once the retry is due, the highest

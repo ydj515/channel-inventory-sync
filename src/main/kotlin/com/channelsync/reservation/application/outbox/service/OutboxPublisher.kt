@@ -35,6 +35,11 @@ class OutboxPublisher(
         require(batchSize >= 1) { "batchSize must be at least 1, got $batchSize" }
     }
 
+    /** One poll timed by the database clock, which also times the retries: what the scheduler calls. */
+    fun publishDueNow() {
+        publishDue(deliveries.databaseNow())
+    }
+
     /**
      * One poll: publishes every delivery row that is due at [now], in id order. A row is due when it is
      * `PENDING`, or `FAILED` with `next_retry_at` at or before [now].

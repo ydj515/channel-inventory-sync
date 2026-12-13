@@ -11,7 +11,6 @@ import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
 import org.springframework.scheduling.annotation.EnableScheduling
 import org.springframework.scheduling.annotation.Scheduled
-import java.time.Clock
 
 @Configuration(proxyBeanMethods = false)
 class OutboxPublisherConfiguration {
@@ -53,10 +52,9 @@ class OutboxPublisherConfiguration {
 @ConditionalOnProperty(name = ["reservation.outbox.publisher.enabled"], havingValue = "true", matchIfMissing = true)
 class OutboxPollingScheduler(
     private val publisher: OutboxPublisher,
-    private val clock: Clock,
 ) {
     @Scheduled(fixedDelayString = "\${reservation.outbox.publisher.poll-interval}")
     fun poll() {
-        publisher.publishDue(clock.instant())
+        publisher.publishDueNow()
     }
 }

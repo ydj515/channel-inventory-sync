@@ -33,6 +33,13 @@ private const val DELIVERY_COLUMNS =
 class OutboxDeliveryJdbcAdapter(
     private val jdbcClient: JdbcClient,
 ) : OutboxDeliveryPort {
+    override fun databaseNow(): Instant =
+        jdbcClient
+            .sql("SELECT clock_timestamp()")
+            .query(OffsetDateTime::class.java)
+            .single()
+            .toInstant()
+
     override fun lastId(): Long =
         jdbcClient
             .sql("SELECT COALESCE(max(id), 0) FROM outbox_delivery")
@@ -210,17 +217,15 @@ class OutboxDeliveryJdbcAdapter(
             required("dates")
                 .iterator()
                 .asSequence()
-                .map { it.toDetectedDate() }
-                .toList(),
+                .map { date ->
+                    DetectedDate(
+                        stayDate = LocalDate.parse(date.text("stayDate")),
+                        kind = DetectionKind.valueOf(date.text("kind")),
+                        oversoldBy = date.get("oversoldBy")?.intValue(),
+                    )
+                }.toList(),
         detectedAt = OffsetDateTime.parse(text("detectedAt")).toInstant(),
     )
-
-    private fun JsonNode.toDetectedDate() =
-        DetectedDate(
-            stayDate = LocalDate.parse(text("stayDate")),
-            kind = DetectionKind.valueOf(text("kind")),
-            oversoldBy = get("oversoldBy")?.intValue(),
-        )
 
     private fun JsonNode.text(field: String): String = required(field).stringValue()
 }
