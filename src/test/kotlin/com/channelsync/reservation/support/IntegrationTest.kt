@@ -33,6 +33,9 @@ const val TEST_STATEMENT_TIMEOUT_SECONDS = 20
  * All integration tests share this one annotation so that Spring caches a single context, and with it
  * a single container and a single connection pool.
  *
+ * The polling scheduler of the outbox publisher is off: a test that publishes calls the publisher
+ * itself, so that it decides when a poll happens and no poll runs in the middle of another test.
+ *
  * The application listens on a random port so that scenario tests call the API over real HTTP: a
  * request that fails inside the application reaches the test as a 5xx response, which is what the
  * scenarios count, instead of as an exception thrown into the test thread.
@@ -44,6 +47,7 @@ const val TEST_STATEMENT_TIMEOUT_SECONDS = 20
     properties = [
         "spring.datasource.hikari.maximum-pool-size=$TEST_POOL_SIZE",
         "spring.datasource.hikari.connection-init-sql=SET statement_timeout = '${TEST_STATEMENT_TIMEOUT_SECONDS}s'",
+        "reservation.outbox.publisher.enabled=false",
     ],
 )
 @Import(TestcontainersConfiguration::class, TestSupportConfiguration::class)
