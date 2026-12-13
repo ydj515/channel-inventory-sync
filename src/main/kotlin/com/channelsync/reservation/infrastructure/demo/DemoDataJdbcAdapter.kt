@@ -110,17 +110,19 @@ class DemoDataJdbcAdapter(
             .optional()
             .orElse(null)
 
-    override fun latestOverbookedReservation(): DemoReservation? =
+    override fun latestOverbookedReservation(roomTypeCode: String): DemoReservation? =
         jdbcClient
             .sql(
                 """
-                SELECT channel, channel_reservation_id, check_in
-                  FROM reservation
-                 WHERE overbooked AND status = 'CONFIRMED'
-                 ORDER BY detected_at DESC, id DESC
+                SELECT r.channel, r.channel_reservation_id, r.check_in
+                  FROM reservation r
+                  JOIN room_type rt ON rt.id = r.room_type_id
+                 WHERE rt.code = :roomTypeCode AND r.overbooked AND r.status = 'CONFIRMED'
+                 ORDER BY r.detected_at DESC, r.id DESC
                  LIMIT 1
                 """.trimIndent(),
-            ).query { rs, _ ->
+            ).param("roomTypeCode", roomTypeCode)
+            .query { rs, _ ->
                 DemoReservation(
                     channelCode = rs.getString("channel"),
                     channelReservationId = rs.getString("channel_reservation_id"),

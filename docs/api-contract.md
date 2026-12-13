@@ -292,7 +292,7 @@ Outbox 이벤트 유형은 `OVERBOOKING_DETECTED`이고, 통보형 예약 1건�
 
 - `{scenario}`는 `pre-reserve-burst`, `notify-oversell`, `mixed-types`, `cancel-overbooked`, `duplicate-and-early-cancel`입니다. 그 밖의 값과 시드에 없는 채널 코드는 404입니다.
 - 시드는 지점 `GN`, 객실 타입 4개, 채널 4개, 숙소 현지 날짜 기준 오늘부터 14일치 재고를 `demo/reset.sql`과 같은 값으로 넣습니다. 이미 있는 행은 건드리지 않습니다(`ON CONFLICT DO NOTHING`). 어떤 경로도 행을 지우지 않습니다(구현 규칙 6).
-- "쓰지 않은 날짜"는 시드한 14일 중 `GN-DLX-DBL`(2실) 재고 행의 버전이 0인 가장 이른 날짜입니다. 사전 확보형 폭주, 통보형 초과, 중복 재전송과 취소 선도착이 이 날짜를 씁니다. 유형 혼합은 가장 최근에 감지된 예약의 아직 초과된 날짜를, 초과 예약 취소는 가장 최근에 감지된 확정 초과 예약을 씁니다. 예약번호는 실행마다 새로 만듭니다(`DEMO-...`).
+- "쓰지 않은 날짜"는 시드한 14일 중 `GN-DLX-DBL`(2실) 재고 행의 버전이 0인 가장 이른 날짜입니다. 사전 확보형 폭주, 통보형 초과, 중복 재전송과 취소 선도착이 이 날짜를 씁니다. 쓸 날짜가 없으면 요청을 보내지 않고 앱을 다시 시작하라고 안내합니다. 유형 혼합은 가장 최근에 감지된 예약의 아직 초과된 날짜를, 초과 예약 취소는 가장 최근에 감지된 `GN-DLX-DBL`의 확정 초과 예약을 씁니다. 예약번호는 실행마다 새로 만듭니다(`DEMO-...`).
 - 시나리오는 한 번에 하나만 실행합니다. 실행 중에 온 요청과 쓸 날짜나 예약이 없는 요청은 아무것도 보내지 않고 `executed: false`와 안내 `message`를 돌려줍니다.
 - 장애를 켠 채널로 가는 스냅샷은 어댑터가 예외를 던지고, 발행기는 실패로 기록해 재시도합니다(구현 규칙 9). 장애 상태는 앱 메모리에만 있고 재시작하면 꺼집니다.
 
@@ -324,15 +324,16 @@ Outbox 이벤트 유형은 `OVERBOOKING_DETECTED`이고, 통보형 예약 1건�
 }
 ```
 
-- `stayDate`, `before`, `after`는 아무것도 보내지 않았으면 뺍니다. `requests[].response`는 예약 API가 돌려준 본문 그대로입니다.
-- `before`, `after`는 실행 전후 `stayDate`의 `GN-DLX-DBL` 재고 행입니다. `concurrent`는 요청을 한꺼번에 풀어 보냈는지입니다.
+- `stayDate`, `before`, `after`는 아무것도 보내지 않았으면(`executed: false`) 뺍니다. 이때 `requests`는 빈 목록, `concurrent`는 `false`, `failingChannels`는 빈 목록입니다. `requests[].response`는 예약 API가 돌려준 본문 그대로입니다.
+- `before`, `after`는 실행 전후 `stayDate`의 `GN-DLX-DBL` 재고 행입니다. 그 날짜에 재고 행이 없으면 뺍니다. `concurrent`는 요청을 한꺼번에 풀어 보냈는지, `failingChannels`는 실행이 끝난 시점에 장애를 켜 둔 채널입니다.
 - `startedMs`, `finishedMs`는 요청을 풀어 보낸 시각부터 잰 각 요청의 시작과 끝(밀리초, 소수 첫째 자리)입니다. 콘솔 안에서 잰 값이라 네트워크 왕복이 들어 있습니다.
-- `path`는 콘솔이 응답과 실행 뒤 DB를 대조해 정한 내부 경로이고, 흐름 그림이 이 값으로 요청을 움직입니다. `inventoryVersion`은 그 요청이 재고 행을 바꿔 만든 버전으로, 같은 행의 잠금을 잡은 순서입니다. 재고를 바꾸지 않은 요청에는 없습니다.
+- `path`는 콘솔이 응답과 실행 뒤 DB를 대조해 정한 내부 경로이고, 흐름 그림이 이 값으로 요청을 움직입니다. `inventoryVersion`은 차감한 요청(`DEDUCTED`, `OVERSOLD`)이 재고 행을 바꿔 만든 버전으로, 같은 행의 잠금을 잡은 순서입니다. 예약의 숙박일 행에 기록된 값을 읽으므로 그 밖의 경로에는 없습니다. 취소의 복구는 버전을 따로 기록하지 않아 `RESTORED`에도 없습니다.
+- 취소 경로(`RESTORED`, `REPLAYED`)는 요청이 아니라 실행 전체의 재고 버전 변화로 정합니다. 그래서 한 실행에 확정 예약 취소를 하나만 두고, 차감과 섞지 않습니다. 지금 시나리오가 모두 그렇습니다. "초과 예약 취소"는 `GN-DLX-DBL` 예약만 고릅니다.
 
 | `path` | 뜻 | 정하는 근거 |
 | --- | --- | --- |
-| `DEDUCTED` | 확정, 1실 차감 | `CONFIRMED`이고 예약의 숙박일 행이 초과가 아님 |
-| `OVERSOLD` | 확정, 초과 감지 | `CONFIRMED`이고 숙박일 행이 초과로 표시됨 |
+| `DEDUCTED` | 확정, 1실 차감 | `CONFIRMED`이고 예약에 초과 표시가 없음 |
+| `OVERSOLD` | 확정, 초과 감지 | `CONFIRMED`이고 예약에 초과 표시가 있음 |
 | `REJECTED` | 거절, 키 행까지 롤백 | `REJECTED`(`SOLD_OUT` 등) |
 | `REPLAYED` | 키 행의 저장된 응답 반환 | 같은 실행에서 이미 확정된 키, 또는 재고 행이 바뀌지 않은 취소 |
 | `ALREADY_CANCELLED` | 거절, 이미 취소된 키 | `reason`이 `ALREADY_CANCELLED` |

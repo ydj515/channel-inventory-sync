@@ -4,6 +4,7 @@ import com.channelsync.reservation.application.ops.service.OpsQueryService
 import com.channelsync.reservation.application.outbox.service.OutboxPublisher
 import com.channelsync.reservation.domain.reservation.model.ReservationStatus
 import com.channelsync.reservation.support.ApiResponse
+import com.channelsync.reservation.support.CreateRequest
 import com.channelsync.reservation.support.DELUXE_DOUBLE
 import com.channelsync.reservation.support.DIRECT
 import com.channelsync.reservation.support.DatabaseFixture
@@ -18,9 +19,13 @@ import com.channelsync.reservation.support.STANDARD_DOUBLE
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.springframework.beans.factory.annotation.Autowired
+import org.springframework.beans.factory.annotation.Qualifier
 import org.springframework.beans.factory.annotation.Value
+import org.springframework.boot.ApplicationRunner
+import org.springframework.boot.DefaultApplicationArguments
 import org.springframework.jdbc.core.simple.JdbcClient
 import tools.jackson.databind.JsonNode
+import tools.jackson.databind.json.JsonMapper
 import java.time.LocalDate
 import java.time.ZoneId
 import kotlin.test.assertEquals
@@ -35,6 +40,16 @@ private const val SEEDED_DAYS = 14L
 /** Rooms per room type in the seed, as in demo/reset.sql. */
 private val SEEDED_TOTALS =
     mapOf(STANDARD_DOUBLE to 10, DELUXE_DOUBLE to 2, JUNIOR_SUITE to 3, PRESIDENTIAL_SUITE to 0)
+
+/** Grade of each room type and type of each channel in the seed, as in demo/reset.sql. */
+private val SEEDED_GRADES =
+    mapOf(STANDARD_DOUBLE to 1, DELUXE_DOUBLE to 2, JUNIOR_SUITE to 3, PRESIDENTIAL_SUITE to 4)
+private val SEEDED_CHANNEL_TYPES =
+    mapOf(DIRECT to "PRE_RESERVE", PARTNER to "PRE_RESERVE", OTA_A to "NOTIFY", OTA_B to "NOTIFY")
+
+/** The script element of the result fragment that holds the run the flow animation replays. */
+private val FLOW_DATA =
+    Regex("""<script type="application/json" id="flow-data">(.*?)</script>""", RegexOption.DOT_MATCHES_ALL)
 
 private val PRE_RESERVE_CHANNELS = setOf(DIRECT, PARTNER)
 private val NOTIFY_CHANNELS = setOf(OTA_A, OTA_B)
@@ -73,8 +88,12 @@ private data class ScenarioRun(
     /** Sold rooms and version of the ledger row of [stayDate] before and after the run. */
     val before: Pair<Int, Long>?,
     val after: Pair<Int, Long>?,
+    val body: JsonNode,
 ) {
     fun paths(path: String) = requests.filter { it.path == path }
+
+    /** Whether the response left out every one of [fields], as it does for a run that sent nothing. */
+    fun omits(vararg fields: String) = fields.none { body.has(it) }
 }
 
 /**
@@ -93,6 +112,7 @@ class DemoConsoleIntegrationTest(
     @Autowired private val jdbcClient: JdbcClient,
     @Autowired private val publisher: OutboxPublisher,
     @Autowired private val opsQuery: OpsQueryService,
+    @Autowired @Qualifier("demoSeedOnStartup") private val startupSeed: ApplicationRunner,
     @Value("\${local.server.port}") port: Int,
     @Value("\${reservation.ops.time-zone:Asia/Seoul}") timeZone: String,
 ) {
@@ -109,25 +129,40 @@ class DemoConsoleIntegrationTest(
 
     @Test
     fun `시연 시드`() {
+        // A database that was never seeded, not even with reference data: the seed run at startup fills it.
+        fixture.empty()
+        startupSeed.run(DefaultApplicationArguments())
+
         assertEquals(1, count("SELECT count(*) FROM property"), "properties")
-        assertEquals(SEEDED_TOTALS.keys, fixture.roomTypeCodes(), "room types")
-        assertEquals(ALL_CHANNELS, fixture.channelCodes(), "channels")
+        val grades = codeTo("SELECT code, grade::text AS value FROM room_type").mapValues { it.value.toInt() }
+        assertEquals(SEEDED_GRADES, grades, "room types")
+        assertEquals(SEEDED_CHANNEL_TYPES, codeTo("SELECT code, channel_type AS value FROM channel"), "channels")
         SEEDED_TOTALS.forEach { (roomType, total) ->
             seededDates.forEach { date ->
                 val row = assertNotNull(fixture.inventory(roomType, date), "$roomType on $date")
                 assertEquals(total, row.total, "$roomType on $date")
             }
+            assertNull(fixture.inventory(roomType, today.plusDays(SEEDED_DAYS)), "$roomType on the 15th day")
+            assertNull(fixture.inventory(roomType, today.minusDays(1)), "$roomType yesterday")
         }
+        assertEquals(SEEDED_TOTALS.size * SEEDED_DAYS.toInt(), count("SELECT count(*) FROM room_inventory"), "rows")
 
-        // The seed again, after a scenario changed the ledger: it adds nothing and changes nothing.
+        // The seed again, after a scenario changed the ledger and someone changed a total and a channel
+        // name: it adds nothing and changes nothing.
         assertTrue(run("notify-oversell").executed)
+        jdbcClient
+            .sql("UPDATE room_inventory SET total = 7 WHERE stay_date = :date AND total = 10")
+            .param("date", today)
+            .update()
+        jdbcClient.sql("UPDATE channel SET name = 'Renamed' WHERE code = :code").param("code", OTA_A).update()
         val before = fixture.contentDigest()
-        val inventoryRows = count("SELECT count(*) FROM room_inventory")
 
         assertEquals(200, api.post("demo/api/seed").status, "seed again")
 
         assertEquals(before, fixture.contentDigest(), "reservations, ledger and outbox after the second seed")
-        assertEquals(inventoryRows, count("SELECT count(*) FROM room_inventory"), "inventory rows")
+        assertEquals(7, fixture.inventory(STANDARD_DOUBLE, today)?.total, "changed total")
+        assertEquals("Renamed", codeTo("SELECT code, name AS value FROM channel")[OTA_A], "changed channel name")
+        assertEquals(SEEDED_TOTALS.size * SEEDED_DAYS.toInt(), count("SELECT count(*) FROM room_inventory"), "rows")
         assertEquals(1, count("SELECT count(*) FROM property"), "properties")
         assertEquals(ALL_CHANNELS, fixture.channelCodes(), "channels")
     }
@@ -155,9 +190,34 @@ class DemoConsoleIntegrationTest(
         assertTrue("CONFIRMED" in result, "results in the result")
         val sent = fixture.ledgerEntries(DELUXE_DOUBLE).filter { it.stayDate == date }
         assertEquals(5, sent.size, "notices sent")
-        sent.forEach { assertTrue(it.channelReservationId in result, "row of ${it.channelReservationId}") }
-        assertTrue("id=\"flow-data\"" in result, "data the flow animation replays")
-        assertTrue("OVERSOLD" in result, "paths in the flow data")
+        sent.forEach { entry ->
+            assertTrue("<td class=\"id\">${entry.channelReservationId}</td>" in result, "log row of $entry")
+        }
+        assertEquals(5, Regex("<td class=\"id\">").findAll(result).count(), "log rows")
+
+        // The data the flow animation replays reads as JSON, with the path of every request.
+        val flow = JsonMapper.shared().readTree(assertNotNull(FLOW_DATA.find(result), "flow data").groupValues[1])
+        assertEquals(date.toString(), flow.get("stayDate").stringValue(), "stay date of the flow")
+        val paths =
+            flow
+                .get("requests")
+                .elements()
+                .groupingBy { it.get("path").stringValue() }
+                .eachCount()
+        assertEquals(mapOf("DEDUCTED" to 2, "OVERSOLD" to 3), paths, "paths of the flow")
+        assertEquals(
+            sent.map { it.channelReservationId }.toSet(),
+            flow
+                .get("requests")
+                .elements()
+                .map {
+                    it.get("channelReservationId").stringValue()
+                }.toSet(),
+            "reservation numbers of the flow",
+        )
+
+        assertEquals(404, api.post("demo/scenarios/no-such-scenario").status, "button of no scenario")
+        assertEquals(404, api.post("demo/api/scenarios/no-such-scenario").status, "run of no scenario")
     }
 
     @Test
@@ -183,7 +243,7 @@ class DemoConsoleIntegrationTest(
         assertEquals(before.except(date), ledger().except(date), "every other date and room type")
 
         // What the flow animation replays: released together, two deductions in lock order, eight rollbacks.
-        assertTrue(run.concurrent, "released together")
+        assertReleasedTogether(run)
         assertEquals(0 to 0L, run.before, "ledger row before")
         assertEquals(2 to 2L, run.after, "ledger row after")
         assertEquals(confirmed.map { it.key }.toSet(), run.paths("DEDUCTED").map { it.key }.toSet(), "deducted")
@@ -220,6 +280,7 @@ class DemoConsoleIntegrationTest(
         assertTrue(!nothingToMix.executed, "no oversold date yet")
         assertTrue(nothingToMix.requests.isEmpty(), "requests without an oversold date")
         assertTrue(nothingToMix.message.isNotBlank(), "guidance")
+        assertTrue(nothingToMix.omits("stayDate", "before", "after"), "fields of a run that sent nothing")
         assertEquals(before, fixture.contentDigest(), "nothing changed")
 
         val date = assertNotNull(run("notify-oversell").stayDate)
@@ -241,6 +302,10 @@ class DemoConsoleIntegrationTest(
     @Test
     fun `시연 초과 예약 취소`() {
         val date = assertNotNull(run("notify-oversell").stayDate)
+        // A later overbooked reservation of another room type: the presidential suite has no room at all.
+        val otherRoomType =
+            api.create(OTA_A, CreateRequest("OTHER-ROOM-TYPE", PRESIDENTIAL_SUITE, today, today.plusDays(1)))
+        assertEquals(true, fixture.detection(OTA_A, "OTHER-ROOM-TYPE")?.overbooked, "other overbooked: $otherRoomType")
         val latest =
             fixture
                 .ledgerEntries(DELUXE_DOUBLE)
@@ -328,6 +393,17 @@ class DemoConsoleIntegrationTest(
         val after = api.get("api/v1/ops/metrics").body.get("blockingDelay")
         assertEquals(3, after.get("samples").intValue(), "blocking samples")
         assertEquals(0, after.get("pending").intValue(), "samples waiting")
+
+        ALL_CHANNELS.forEach { channel ->
+            listOf(true, false).forEach { enabled ->
+                val switched = api.post("demo/api/channels/$channel/fault?enabled=$enabled")
+                assertEquals(200, switched.status, "fault of $channel to $enabled")
+                assertEquals(channel, switched.body.get("channelCode")?.stringValue())
+                assertEquals(enabled, switched.body.get("failing")?.booleanValue(), "fault of $channel")
+            }
+        }
+        assertEquals(404, api.post("demo/api/channels/NO_SUCH/fault?enabled=true").status, "channel not seeded")
+        assertEquals(404, api.post("demo/channels/NO_SUCH/fault?enabled=true").status, "switch of no channel")
     }
 
     @Test
@@ -346,7 +422,8 @@ class DemoConsoleIntegrationTest(
             val run = run(scenario)
             assertTrue(!run.executed, "$scenario without an unused date")
             assertTrue(run.requests.isEmpty(), "$scenario sent requests")
-            assertTrue(run.message.isNotBlank(), "$scenario guidance")
+            assertTrue("다시 시작" in run.message, "$scenario asks for a restart: ${run.message}")
+            assertTrue(run.omits("stayDate", "before", "after"), "fields of $scenario that sent nothing")
         }
         assertEquals(before, fixture.contentDigest(), "nothing changed")
     }
@@ -369,7 +446,7 @@ class DemoConsoleIntegrationTest(
         assertEquals(3, overbooked, "overbooked reservations on $date")
         assertEquals(3, fixture.alerts().count { (it.channel to it.channelReservationId) in keys }, "ops alerts")
 
-        assertTrue(run.concurrent, "released together")
+        assertReleasedTogether(run)
         val oversold = run.paths("OVERSOLD").map { it.key }.toSet()
         val detected = keys.filter { (channel, id) -> fixture.detection(channel, id)?.overbooked == true }
         assertEquals(detected.toSet(), oversold, "oversold")
@@ -377,6 +454,17 @@ class DemoConsoleIntegrationTest(
         assertEquals((1L..5L).toList(), run.requests.mapNotNull { it.inventoryVersion }.sorted(), "lock order")
         assertEquals(5 to 5L, run.after, "ledger row after")
         assertTimes(run)
+    }
+
+    /**
+     * Every request left before the first answer came back: requests sent one after the other would
+     * each start after the previous one finished. The console's flag alone proves nothing.
+     */
+    private fun assertReleasedTogether(run: ScenarioRun) {
+        assertTrue(run.concurrent, "released together")
+        val lastStart = run.requests.maxOf { it.startedMs }
+        val firstFinish = run.requests.minOf { it.finishedMs }
+        assertTrue(lastStart < firstFinish, "last start $lastStart ms, first answer $firstFinish ms")
     }
 
     /** Each request has its own time on the run's axis, and the axis starts at the release. */
@@ -414,6 +502,14 @@ class DemoConsoleIntegrationTest(
     }
 
     private fun count(sql: String): Int = jdbcClient.sql(sql).query(Int::class.java).single()
+
+    /** Rows of [sql] as `code` to `value`. */
+    private fun codeTo(sql: String): Map<String, String> =
+        jdbcClient
+            .sql(sql)
+            .query { rs, _ -> rs.getString("code") to rs.getString("value") }
+            .list()
+            .toMap()
 }
 
 private fun ApiResponse.rawBody(): String = body.get("rawBody")?.stringValue() ?: body.toString()
@@ -440,10 +536,14 @@ private fun ApiResponse.toScenarioRun(): ScenarioRun =
         concurrent = body.get("concurrent").booleanValue(),
         before = body.get("before")?.toLedgerRow(),
         after = body.get("after")?.toLedgerRow(),
+        body = body,
     )
 
-private fun JsonNode.toLedgerRow(): Pair<Int, Long>? =
-    takeUnless { it.isNull }?.let { it.get("sold").intValue() to it.get("version").longValue() }
+/** A ledger row of the response; an explicit `null` is not a row, since the contract leaves the field out. */
+private fun JsonNode.toLedgerRow(): Pair<Int, Long> {
+    assertTrue(isObject, "ledger row: $this")
+    return get("sold").intValue() to get("version").longValue()
+}
 
 /** The elements of an array node, or none when the field is missing. */
 private fun JsonNode?.elements(): List<JsonNode> = this?.let { node -> List(node.size()) { node.get(it) } }.orEmpty()

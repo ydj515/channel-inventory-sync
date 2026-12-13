@@ -149,7 +149,7 @@ class DemoConsoleService(
 
     private fun cancelOverbooked(): ScenarioRun {
         val reservation =
-            data.latestOverbookedReservation()
+            data.latestOverbookedReservation(DEMO_ROOM_TYPE)
                 ?: return skipped(DemoScenario.CANCEL_OVERBOOKED, "확정 상태의 초과 예약이 없습니다. 먼저 '통보형 초과'를 실행하세요.")
         return send(DemoScenario.CANCEL_OVERBOOKED, reservation.checkIn, concurrent = false) {
             val origin = System.nanoTime()

@@ -27,8 +27,8 @@ interface DemoDataPort {
     /** The oversold date of [roomTypeCode] of the reservation detected last, while it is still oversold. */
     fun latestOversoldDate(roomTypeCode: String): LocalDate?
 
-    /** The confirmed overbooked reservation detected last, or `null` when there is none. */
-    fun latestOverbookedReservation(): DemoReservation?
+    /** The confirmed overbooked reservation of [roomTypeCode] detected last, or `null` when there is none. */
+    fun latestOverbookedReservation(roomTypeCode: String): DemoReservation?
 
     /** The ledger row of [roomTypeCode] on [stayDate], or `null` when the night is not open. */
     fun inventory(
