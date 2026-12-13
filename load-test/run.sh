@@ -41,10 +41,11 @@ lower="$(echo "${SCENARIO%B}" | tr '[:upper:]' '[:lower:]')"
 
 RESULT_DIR="${RESULT_ROOT:-$LOAD/results}/$SCENARIO-$(date '+%Y%m%d-%H%M%S')"
 mkdir -p "$RESULT_DIR"
-# L3 logs one line per response; the raw console stays out of the results, only its RESULT lines are kept.
+# The scripts log one line per response; the raw console stays out of the results, only its RESULT
+# lines are kept (k6-results.txt).
 CONSOLE_LOG="$(mktemp)"
 trap 'rm -f "$CONSOLE_LOG"' EXIT
-[[ "$SCENARIO" == L3 ]] && K6_ARGS=(--console-output="$CONSOLE_LOG")
+K6_ARGS=(--console-output="$CONSOLE_LOG")
 
 psql_db() {
   docker compose -f "$ROOT/compose.yaml" exec -T postgres \
@@ -126,13 +127,22 @@ echo "finished_at=$(date '+%Y-%m-%dT%H:%M:%S%z')" >> "$RESULT_DIR/env.txt"
 # shellcheck disable=SC1091
 source "$RESULT_DIR/k6-counts.env"
 
-# Per response results of L3 as a temporary table for the verify query: "<key> <send> <result>".
+# Per response results as a temporary table k6_result for the verify queries: "<channel> <key> <send>
+# <code>". Only lines of exactly that form become rows, so no text of a response reaches the SQL; any
+# other RESULT line is counted as invalid and fails the run (the row count check fails as well).
+RESULT_LINE='^(DIRECT|PARTNER|OTA_A|OTA_B) L[0-9]-[0-9]{5} (first|resend|-) (CONFIRMED|SOLD_OUT|OTHER_REJECTED|HTTP_4XX|HTTP_5XX|TRANSPORT_ERROR|UNREADABLE)$'
 grep -o 'msg="RESULT [^"]*"' "$CONSOLE_LOG" | sed -e 's/^msg="RESULT //' -e 's/"$//' > "$RESULT_DIR/k6-results.txt" || true
+invalid_results=$(grep -cvE "$RESULT_LINE" "$RESULT_DIR/k6-results.txt" || true)
+echo "k6_result_lines=$(wc -l < "$RESULT_DIR/k6-results.txt" | tr -d ' ') invalid_result_lines=$invalid_results" \
+  | tee -a "$RESULT_DIR/env.txt"
 PRELUDE="$RESULT_DIR/.prelude.sql"
-awk 'BEGIN { print "\\set QUIET on"; print "CREATE TEMP TABLE k6_result (channel_reservation_id text, send text, result text);" }
-     NF == 3 { printf "INSERT INTO k6_result VALUES (\x27%s\x27, \x27%s\x27, \x27%s\x27);\n", $1, $2, $3 }
-     END { print "\\set QUIET off" }' "$RESULT_DIR/k6-results.txt" > "$PRELUDE"
-[[ -s "$RESULT_DIR/k6-results.txt" ]] || rm -f "$RESULT_DIR/k6-results.txt"
+{
+  echo '\set QUIET on'
+  echo 'CREATE TEMP TABLE k6_result (channel text, channel_reservation_id text, send text, result text);'
+  grep -E "$RESULT_LINE" "$RESULT_DIR/k6-results.txt" \
+    | awk '{ printf "INSERT INTO k6_result VALUES (\x27%s\x27, \x27%s\x27, \x27%s\x27, \x27%s\x27);\n", $1, $2, $3, $4 }'
+  echo '\set QUIET off'
+} > "$PRELUDE"
 
 echo "== verify"
 cat "$PRELUDE" "$LOAD/verify/$lower.sql" | psql_db -v first_date="$FIRST_DATE" -v total="$TOTAL" -v block_p95_limit_ms="$BLOCK_P95_LIMIT_MS" \
@@ -149,6 +159,7 @@ failed_checks=$(grep -cE '\| FAIL$' "$RESULT_DIR/verify.txt" || true)
 echo "verify_failed_checks=$failed_checks" | tee -a "$RESULT_DIR/env.txt"
 echo "raw output: $RESULT_DIR"
 
-if [[ "$k6_status" != 0 || "$failed_checks" != 0 ]]; then
+# A delivery row still PENDING or FAILED after the drain wait fails the run in every scenario.
+if [[ "$k6_status" != 0 || "$failed_checks" != 0 || "$left" != 0 || "$invalid_results" != 0 ]]; then
   exit 1
 fi

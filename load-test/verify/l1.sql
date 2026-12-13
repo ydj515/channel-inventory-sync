@@ -8,6 +8,9 @@
 --   k6_sold_out   responses with result REJECTED and reason SOLD_OUT
 --   k6_4xx, k6_5xx, k6_transport_errors
 --
+-- Table k6_result (load-test/run.sh, from the RESULT lines of the k6 script): one row per response
+-- with the channel, the key, first or resend (- in L1 and L2), and the result code.
+--
 -- One row per check, PASS only when actual equals expected.
 
 WITH deduction AS (
@@ -83,6 +86,28 @@ checks (check_name, expected, actual) AS (
               FROM outbox_delivery o
               JOIN room_inventory i ON i.room_type_id = o.room_type_id AND i.stay_date = o.stay_date
              WHERE o.event_type = 'INVENTORY_SNAPSHOT' AND o.available <> greatest(i.total - o.version, 0))
+    UNION ALL
+    SELECT 'k6 결과 기록 수 = 요청 수', :k6_requests::bigint, (SELECT count(*) FROM k6_result)
+    UNION ALL
+    SELECT '확정 응답을 받았는데 DB 확정 예약이 없는 키 수', 0,
+           (SELECT count(*) FROM (SELECT DISTINCT channel, channel_reservation_id FROM k6_result
+                                   WHERE result = 'CONFIRMED') AS k
+             WHERE NOT EXISTS (SELECT 1 FROM reservation r
+                                WHERE r.status = 'CONFIRMED' AND r.channel = k.channel
+                                  AND r.channel_reservation_id = k.channel_reservation_id))
+    UNION ALL
+    SELECT 'DB 확정 예약인데 확정 응답을 받지 못한 키 수', 0,
+           (SELECT count(*) FROM reservation r
+             WHERE r.status = 'CONFIRMED'
+               AND NOT EXISTS (SELECT 1 FROM k6_result k
+                                WHERE k.result = 'CONFIRMED' AND k.channel = r.channel
+                                  AND k.channel_reservation_id = r.channel_reservation_id))
+    UNION ALL
+    SELECT 'SOLD_OUT 응답을 받았는데 예약 행이 남은 키 수', 0,
+           (SELECT count(DISTINCT (k.channel, k.channel_reservation_id)) FROM k6_result k
+             WHERE k.result = 'SOLD_OUT'
+               AND EXISTS (SELECT 1 FROM reservation r
+                            WHERE r.channel = k.channel AND r.channel_reservation_id = k.channel_reservation_id))
     UNION ALL
     SELECT '4xx 응답 수', 0, :k6_4xx::bigint
     UNION ALL

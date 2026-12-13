@@ -6,9 +6,6 @@
 // Resends are tagged send:resend and counted apart: a resend of a confirmed key is CONFIRMED too, so
 // the unique confirmed keys are the CONFIRMED responses to first sends.
 //
-// Every response is also logged as "RESULT <key> <first|resend> <result>". load-test/run.sh sends the
-// console to a file and the verify query compares the results key by key with the database.
-//
 // REQUESTS and DURATION_SECONDS can be overridden only for a smoke run of the script itself.
 
 import exec from 'k6/execution';
@@ -48,22 +45,9 @@ export default function () {
   const resend = i % 5 === 4;
   const key = resend ? i - 2 : i;
   const nights = Math.floor(key / 2) % 2 === 0 ? 1 : 2;
-  const keyText = `L3-${String(key).padStart(5, '0')}`;
-  const send = resend ? 'resend' : 'first';
-  const res = reserve(CHANNELS[key % 2], keyText, FIRST_DATE, plusDays(FIRST_DATE, nights), { send });
-  console.log(`RESULT ${keyText} ${send} ${resultOf(res)}`);
-}
-
-function resultOf(res) {
-  if (res.status !== 200) {
-    return `HTTP_${res.status}`;
-  }
-  try {
-    const body = res.json();
-    return body.result === 'CONFIRMED' ? 'CONFIRMED' : `${body.result}_${body.reason}`;
-  } catch (e) {
-    return 'UNREADABLE';
-  }
+  reserve(CHANNELS[key % 2], `L3-${String(key).padStart(5, '0')}`, FIRST_DATE, plusDays(FIRST_DATE, nights), {
+    send: resend ? 'resend' : 'first',
+  });
 }
 
 export function handleSummary(data) {

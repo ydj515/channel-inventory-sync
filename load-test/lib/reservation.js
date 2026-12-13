@@ -6,6 +6,11 @@
 //   every counter, so each counter has samples and "count>0" really fails when nothing was counted.
 // - This API answers a stock-based rejection with 200. Results are counted from `result` and
 //   `reason` in the body, and 4xx, 5xx and transport errors are counted apart.
+//
+// Every response is also logged as "RESULT <channel> <key> <send> <code>", with <send> the tag
+// first or resend (- without it) and <code> one of RESULT_CODES, never text of the response.
+// load-test/run.sh sends the console to a file and the verify queries compare the results with the
+// database key by key.
 
 import http from 'k6/http';
 import { Counter } from 'k6/metrics';
@@ -22,6 +27,8 @@ const status5xx = new Counter('status_5xx');
 const transportErrors = new Counter('transport_errors');
 const unreadable = new Counter('body_unreadable');
 const bodyMismatches = new Counter('body_mismatches');
+
+export const RESULT_CODES = ['CONFIRMED', 'SOLD_OUT', 'OTHER_REJECTED', 'HTTP_4XX', 'HTTP_5XX', 'TRANSPORT_ERROR', 'UNREADABLE'];
 
 const COUNTERS = [confirmed, soldOut, otherRejected, status4xx, status5xx, transportErrors, unreadable, bodyMismatches];
 
@@ -47,54 +54,68 @@ export function reserve(channel, key, checkIn, checkOut, tags) {
     { headers: { 'Content-Type': 'application/json' }, tags, timeout: '60s' },
   );
   COUNTERS.forEach((counter) => counter.add(0, tags));
+  const code = count(res, channel, key, checkIn, checkOut, tags);
+  console.log(`RESULT ${channel} ${key} ${(tags && tags.send) || '-'} ${code}`);
+  return res;
+}
 
+/** Counts the result of [res] and returns its code from RESULT_CODES. */
+function count(res, channel, key, checkIn, checkOut, tags) {
   if (res.status === 0) {
     transportErrors.add(1, tags);
-  } else if (res.status >= 500) {
-    status5xx.add(1, tags);
-  } else if (res.status >= 400) {
-    status4xx.add(1, tags);
-  } else {
-    let body;
-    try {
-      body = res.json();
-    } catch (e) {
-      unreadable.add(1, tags);
-      return res;
-    }
-    if (body.result === 'CONFIRMED') {
-      confirmed.add(1, tags);
-      const expected = {
-        channelCode: channel,
-        channelReservationId: key,
-        result: 'CONFIRMED',
-        status: 'CONFIRMED',
-        roomTypeCode: ROOM_TYPE,
-        checkIn,
-        checkOut,
-      };
-      if (canonical(body) !== canonical(expected)) {
-        bodyMismatches.add(1, tags);
-      }
-    } else if (body.result === 'REJECTED' && body.reason === 'SOLD_OUT') {
-      soldOut.add(1, tags);
-      const expected = {
-        channelCode: channel,
-        channelReservationId: key,
-        result: 'REJECTED',
-        reason: 'SOLD_OUT',
-        failedStayDate: checkIn,
-      };
-      if (canonical(body) !== canonical(expected)) {
-        bodyMismatches.add(1, tags);
-      }
-    } else if (body.result === 'REJECTED') {
-      otherRejected.add(1, tags);
-    } else {
-      unreadable.add(1, tags);
-    }
+    return 'TRANSPORT_ERROR';
   }
-  return res;
+  if (res.status >= 500) {
+    status5xx.add(1, tags);
+    return 'HTTP_5XX';
+  }
+  if (res.status >= 400) {
+    status4xx.add(1, tags);
+    return 'HTTP_4XX';
+  }
+  let body;
+  try {
+    body = res.json();
+  } catch (e) {
+    unreadable.add(1, tags);
+    return 'UNREADABLE';
+  }
+  if (body.result === 'CONFIRMED') {
+    confirmed.add(1, tags);
+    const expected = {
+      channelCode: channel,
+      channelReservationId: key,
+      result: 'CONFIRMED',
+      status: 'CONFIRMED',
+      roomTypeCode: ROOM_TYPE,
+      checkIn,
+      checkOut,
+    };
+    if (canonical(body) !== canonical(expected)) {
+      bodyMismatches.add(1, tags);
+    }
+    return 'CONFIRMED';
+  }
+  if (body.result === 'REJECTED' && body.reason === 'SOLD_OUT') {
+    soldOut.add(1, tags);
+    const expected = {
+      channelCode: channel,
+      channelReservationId: key,
+      result: 'REJECTED',
+      reason: 'SOLD_OUT',
+      failedStayDate: checkIn,
+    };
+    if (canonical(body) !== canonical(expected)) {
+      bodyMismatches.add(1, tags);
+    }
+    return 'SOLD_OUT';
+  }
+  if (body.result === 'REJECTED') {
+    otherRejected.add(1, tags);
+    return 'OTHER_REJECTED';
+  }
+  unreadable.add(1, tags);
+  return 'UNREADABLE';
 }
 
 function canonical(value) {
