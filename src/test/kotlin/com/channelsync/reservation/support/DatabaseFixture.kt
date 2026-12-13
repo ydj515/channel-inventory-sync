@@ -547,6 +547,14 @@ class DatabaseFixture(
             .list()
             .toSet()
 
+    /** Codes of every registered room type. */
+    fun roomTypeCodes(): Set<String> =
+        jdbcClient
+            .sql("SELECT code FROM room_type")
+            .query { rs, _ -> rs.getString("code") }
+            .list()
+            .toSet()
+
     fun roomTypeId(code: String): Long =
         jdbcClient
             .sql("SELECT id FROM room_type WHERE code = :code")
