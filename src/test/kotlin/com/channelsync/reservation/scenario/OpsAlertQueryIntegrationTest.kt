@@ -204,6 +204,9 @@ class OpsAlertQueryIntegrationTest(
             assertTrue("최근 오버부킹 알림" in html && "<small>3건</small>" in html, "$path: $html")
             listOf("N-0005", "N-0004", "N-0003").forEach { assertTrue(it in html, "$path lacks $it") }
             assertTrue("hx-trigger=\"every 5s\"" in html, "$path: the alert list must reload itself")
+            // The 3 reservations share one stay and room type, so the operator decides once for them.
+            assertTrue("<span>옮겨야 할 초과 예약</span><b>3건</b>" in html, "$path: reservations to move")
+            assertEquals(1, Regex("<tbody class=\"group\">").findAll(html).count(), "$path: one group: $html")
         }
         // The grid starts today of the property; an oversold date there shows how far it is over.
         val today = LocalDate.now(ZoneId.of("Asia/Seoul"))

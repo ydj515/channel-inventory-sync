@@ -26,8 +26,9 @@ data class GridRow(
  * The read-only ops screen (docs/design.md, "운영 화면"). It calls the query service only (rule 11) and
  * has no form: nothing on it changes the ledger.
  *
- * The page shows the inventory grid, the overbooking alerts and the delay metrics; htmx reloads only the
- * alert list, every few seconds, from [alerts].
+ * The page leads with what an operator has to do: the overbooked reservations, grouped by room type and
+ * stay with the rooms they can move to ([AlertGroup]). Below come the inventory grid and the delay metrics;
+ * htmx reloads only the summary and the groups, every few seconds, from [alerts].
  */
 @Controller
 class OpsScreenController(
@@ -66,7 +67,10 @@ class OpsScreenController(
         demoRun: String?,
     ) {
         val alerts = opsQueryService.alerts(reservationPrefix = demoRun?.let { "$it-" })
+        val groups = alertGroups(alerts)
         model.addAttribute("alerts", alerts)
+        model.addAttribute("groups", groups)
+        model.addAttribute("summary", alertSummary(groups))
         model.addAttribute("roomNames", opsQueryService.roomTypeNames(alerts))
         model.addAttribute("demoRun", demoRun)
         model.addAttribute("zone", zone)

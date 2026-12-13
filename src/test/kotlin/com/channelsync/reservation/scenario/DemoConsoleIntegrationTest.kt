@@ -272,6 +272,7 @@ class DemoConsoleIntegrationTest(
             expected.forEach { assertTrue(it in html, "missing reservation $it") }
             later.forEach { assertTrue(it.channelReservationId !in html, "mixed in a later run") }
             assertTrue("Junior Suite" in html && "최소 잔여 3실" in html, "current candidate and quantity")
+            assertTrue("3건 필요, 3실 가능" in html, "the candidate rooms cover the reservations to move: $html")
             assertTrue("hx-get=\"/ops/alerts?demoRun=$batch\"" in html, "polling keeps this run")
         }
     }
