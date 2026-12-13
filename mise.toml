@@ -58,10 +58,10 @@ test -z "${MISE_ENV:-}" && test "${APP_ENV:-}" = local || {
 [tasks.dev]
 description = "Run the app with a Testcontainers PostgreSQL"
 usage = '''
-about "mise run dev: Starts the app through bootTestRun with a throwaway PostgreSQL container and the scenario console at /demo. Docker must be running; data is discarded on exit."
+about "mise run dev: Starts the app through bootTestRun with a throwaway PostgreSQL container and the scenario console at http://localhost:28080/demo (the port of docker compose up; SERVER_PORT overrides it). Docker must be running; data is discarded on exit."
 '''
 depends = ["guard:local"]
-run = "./gradlew bootTestRun --args='--reservation.demo.enabled=true'"
+run = "./gradlew bootTestRun --args=\"--reservation.demo.enabled=true --server.port=${SERVER_PORT:-28080}\""
 
 [tasks."db:up"]
 description = "Start the local PostgreSQL from compose.yaml"
@@ -85,7 +85,8 @@ usage = '''
 about "mise run load:app: Starts the app with bootRun against the PostgreSQL of mise run db:up, with the pool size and polling interval that docs/load-test.md records. Logs also go to build/load-test/app.log, where mise run load counts the deadlock retries."
 '''
 depends = ["guard:local"]
-env = { SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE = "30", RESERVATION_OUTBOX_PUBLISHER_POLL_INTERVAL = "1s", LOGGING_FILE_NAME = "build/load-test/app.log" }
+# DB_URL: the host port of the compose PostgreSQL (POSTGRES_PORT in compose.yaml, default 25432).
+env = { DB_URL = "jdbc:postgresql://localhost:25432/reservation", SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE = "30", RESERVATION_OUTBOX_PUBLISHER_POLL_INTERVAL = "1s", LOGGING_FILE_NAME = "build/load-test/app.log" }
 run = "./gradlew bootRun"
 
 [tasks.load]

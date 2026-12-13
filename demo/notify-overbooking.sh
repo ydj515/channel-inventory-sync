@@ -9,12 +9,12 @@
 #    All 5 are confirmed and the last 3 are detected as overbooked.
 # 3. waits until the publisher has delivered every outbox row, then prints the metrics.
 #
-# Afterwards http://localhost:8080/ops shows 3 alerts. Needs `docker compose up` (the postgres and app
+# Afterwards http://localhost:28080/ops shows 3 alerts. Needs `docker compose up` (the postgres and app
 # services) running. BASE_URL overrides the app address.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-BASE_URL="${BASE_URL:-http://localhost:8080}"
+BASE_URL="${BASE_URL:-http://localhost:28080}"
 TIME_ZONE="${TZ:-Asia/Seoul}"
 DRAIN_TIMEOUT_SECONDS="${DRAIN_TIMEOUT_SECONDS:-30}"
 

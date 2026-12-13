@@ -2,7 +2,8 @@ services:
   postgres:
     image: ${POSTGRES_IMAGE:-postgres:17.9-alpine}
     ports:
-      - "${POSTGRES_PORT:-5432}:5432"
+      # Uncommon host port, so that a PostgreSQL already running on this machine does not block the start.
+      - "${POSTGRES_PORT:-25432}:5432"
     environment:
       # Local development defaults only; not used outside this machine.
       POSTGRES_DB: ${POSTGRES_DB:-reservation}
@@ -18,8 +19,8 @@ services:
     volumes:
       - postgres_data:/var/lib/postgresql/data
 
-  # The app of task 06: starts once the database is healthy. Open http://localhost:8080/ops and create
-  # demo data with demo/notify-overbooking.sh.
+  # The app of task 06: starts once the database is healthy. http://localhost:28080/demo is the scenario
+  # console (task 08), http://localhost:28080/ops the ops screen.
   app:
     build: .
     image: channel-inventory-sync:local
@@ -28,13 +29,17 @@ services:
         condition: service_healthy
     ports:
       # Local demo only: the reservation API has no authentication (a gateway is assumed), so the port is
-      # bound to this machine and not to every interface.
-      - "127.0.0.1:${APP_PORT:-8080}:8080"
+      # bound to this machine and not to every interface. The host port is uncommon so that another app on
+      # 8080 does not block the start.
+      - "127.0.0.1:${APP_PORT:-28080}:8080"
     environment:
       DB_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-reservation}
       DB_USERNAME: ${POSTGRES_USER:-reservation}
       DB_PASSWORD: ${POSTGRES_PASSWORD:-reservation}
       RESERVATION_OPS_TIME_ZONE: ${TZ:-Asia/Seoul}
+      # Scenario console at /demo: seeds the demo data on start. This compose file is the local demo, so it
+      # is on here; the application default stays off. RESERVATION_DEMO_ENABLED=false turns it off.
+      RESERVATION_DEMO_ENABLED: ${RESERVATION_DEMO_ENABLED:-true}
       TZ: ${TZ:-Asia/Seoul}
     healthcheck:
       # The metrics query reads the database, so a 200 means the app and its connection both work.
