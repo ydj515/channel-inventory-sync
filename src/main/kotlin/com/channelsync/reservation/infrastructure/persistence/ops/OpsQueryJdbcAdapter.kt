@@ -101,21 +101,38 @@ class OpsQueryJdbcAdapter(
             }.list()
     }
 
-    override fun latestAlerts(limit: Int): List<AlertRecord> =
-        jdbcClient
-            .sql(
-                """
-                SELECT r.id, r.channel, c.channel_type, r.channel_reservation_id, r.status,
-                       rt.code AS room_type_code, r.check_in, r.check_out, r.detected_at, a.status AS alert_status
-                  FROM reservation r
-                  JOIN channel c ON c.code = r.channel
-                  JOIN room_type rt ON rt.id = r.room_type_id
-                  JOIN outbox_delivery a ON a.reservation_id = r.id AND a.event_type = 'OVERBOOKING_DETECTED'
-                 WHERE r.overbooked
-                 ORDER BY r.detected_at DESC, r.id DESC
-                 LIMIT :limit
-                """.trimIndent(),
-            ).param("limit", limit)
+    override fun roomTypeNames(codes: Set<String>): Map<String, String> {
+        if (codes.isEmpty()) return emptyMap()
+        return jdbcClient
+            .sql("SELECT code, name FROM room_type WHERE code IN (:codes)")
+            .param("codes", codes)
+            .query { rs, _ -> rs.getString("code") to rs.getString("name") }
+            .list()
+            .toMap()
+    }
+
+    override fun latestAlerts(
+        limit: Int,
+        reservationPrefix: String?,
+    ): List<AlertRecord> {
+        val byPrefix = if (reservationPrefix == null) "" else "AND starts_with(r.channel_reservation_id, :prefix)"
+        val statement =
+            jdbcClient
+                .sql(
+                    """
+                    SELECT r.id, r.channel, c.channel_type, r.channel_reservation_id, r.status,
+                           rt.code AS room_type_code, r.check_in, r.check_out, r.detected_at, a.status AS alert_status
+                      FROM reservation r
+                      JOIN channel c ON c.code = r.channel
+                      JOIN room_type rt ON rt.id = r.room_type_id
+                      JOIN outbox_delivery a ON a.reservation_id = r.id AND a.event_type = 'OVERBOOKING_DETECTED'
+                     WHERE r.overbooked $byPrefix
+                     ORDER BY r.detected_at DESC, r.id DESC
+                     LIMIT :limit
+                    """.trimIndent(),
+                ).param("limit", limit)
+        if (reservationPrefix != null) statement.param("prefix", reservationPrefix)
+        return statement
             .query { rs, _ ->
                 AlertRecord(
                     reservationId = rs.getLong("id"),
@@ -130,6 +147,7 @@ class OpsQueryJdbcAdapter(
                     alertDelivery = DeliveryState.valueOf(rs.getString("alert_status")),
                 )
             }.list()
+    }
 
     /**
      * One row per detected date and channel; a date that is not oversold has no ledger row to sync and

@@ -101,6 +101,8 @@ data class ScenarioRun(
     val after: DemoInventory? = null,
     /** Channels whose snapshot deliveries were failing when the run ended. */
     val failingChannels: Set<String> = emptySet(),
+    /** Shared reservation-number prefix of this run, for its read-only ops link. */
+    val demoRun: String? = null,
 )
 
 /** One ledger row of the console's room type. */

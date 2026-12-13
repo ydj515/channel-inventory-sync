@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="ko" xmlns:th="http://www.thymeleaf.org">
+<html lang="ko" data-theme="light" xmlns:th="http://www.thymeleaf.org">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -7,101 +7,211 @@
   <link rel="stylesheet" th:href="@{/vendor/pico.min.css}">
   <script th:src="@{/vendor/htmx.min.js}" defer></script>
   <style>
-    .grid-table td, .grid-table th { text-align: center; white-space: nowrap; font-size: 0.85rem; }
-    .grid-table th:first-child, .grid-table td:first-child { text-align: left; }
-    .oversold { color: var(--pico-del-color); font-weight: bold; }
-    .sold-out { color: var(--pico-muted-color); }
-    .closed { color: var(--pico-muted-color); }
-    .blocked { color: var(--pico-ins-color); }
-    .pending { color: var(--pico-del-color); }
-    .alert-card header { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 0.5rem; }
-    .cancelled { opacity: 0.6; }
-    figure { overflow-x: auto; }
+    :root { color-scheme: light; --ink: #1f2a2d; --quiet: #56676b; --faint: #869396; --line: #dfe5e4; --bg: #eef1f1;
+            --green: #17685d; --green-bg: #e6f2ee; --red: #b42318; --red-bg: #fdecea; --amber: #8a5300; --amber-bg: #fff3dc; }
+    html, body { background: var(--bg); }
+    body { color: var(--ink); font-family: "Apple SD Gothic Neo", "Malgun Gothic", system-ui, sans-serif; font-size: 15px; }
+    .num, td, .kpi b { font-variant-numeric: tabular-nums; }
+    body > header.topbar { background: #1d2b2e; color: #e8efee; padding: 0; }
+    .topbar .in { max-width: 1180px; margin: auto; padding: 10px clamp(16px, 3vw, 32px); display: flex; align-items: center; gap: 18px; }
+    .topbar strong { font-size: .95rem; letter-spacing: -.01em; }
+    .topbar .live { font-size: .78rem; color: #b9c8c6; display: inline-flex; align-items: center; gap: 6px; }
+    .topbar .live i { width: 8px; height: 8px; border-radius: 50%; background: #4cc38a; }
+    .topbar a { margin-left: auto; color: #e8efee; font-size: .8rem; }
+    main.board { max-width: 1180px; margin: auto; padding: 18px clamp(16px, 3vw, 32px) 48px; }
+    h2 { font-size: .95rem; margin: 0; }
+    h2 small { color: var(--quiet); font-weight: 500; margin-left: 6px; font-size: .8rem; }
+    .panel { background: white; border: 1px solid var(--line); border-radius: 8px; margin: 0 0 16px; }
+    .panel-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 12px 16px; border-bottom: 1px solid var(--line); }
+    .panel-head .note { margin: 0; }
+    .note { font-size: .76rem; color: var(--quiet); margin: 0; }
+
+    .kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    .kpi { padding: 14px 16px; border-left: 1px solid var(--line); }
+    .kpi:first-child { border-left: 0; }
+    .kpi span { display: block; font-size: .76rem; color: var(--quiet); }
+    .kpi b { display: block; margin-top: 2px; font-size: 1.6rem; line-height: 1.2; letter-spacing: -.03em; }
+    .kpi b.text { font-size: 1.15rem; padding-top: 6px; }
+    .kpi.bad b { color: var(--red); }
+    .kpi.warn b { color: var(--amber); }
+    .kpi.ok b { color: var(--green); }
+
+    table { margin: 0; font-size: .86rem; }
+    th, td { padding: 8px 16px; border-bottom: 1px solid var(--line); background: transparent; }
+    thead th { font-size: .74rem; color: var(--quiet); font-weight: 600; background: #f7f9f9; }
+    .work tbody.group:last-of-type tr:last-child > td { border-bottom: 0; }
+    tr.group-row > td { background: #f7f9f9; padding: 10px 16px; border-top: 1px solid var(--line); }
+    .group-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; }
+    .group-line strong { font-size: .95rem; }
+    .stay { color: var(--quiet); font-size: .82rem; }
+    .tag { display: inline-block; padding: 2px 8px; border-radius: 4px; font-size: .74rem; font-weight: 700; }
+    .tag.over { background: var(--red-bg); color: var(--red); }
+    .tag.done { background: #eceff0; color: var(--quiet); }
+    .tag.wait { background: var(--amber-bg); color: var(--amber); }
+    .tag.ok { background: var(--green-bg); color: var(--green); }
+    .tag.muted { background: #eceff0; color: var(--quiet); font-weight: 600; }
+    .target { margin-left: auto; font-size: .82rem; }
+    .target.short { color: var(--red); font-weight: 700; }
+    .target.covered b { color: var(--green); }
+    td.id { font-weight: 600; overflow-wrap: anywhere; }
+    tr.cancelled td { color: var(--faint); }
+    tr.cancelled td.id { text-decoration: line-through; font-weight: 500; }
+    td.candidates { color: var(--quiet); font-size: .8rem; }
+    tr.evidence-row > td { padding: 0 16px; }
+    tr.evidence-row details { margin: 0; }
+    tr.evidence-row summary { padding: 7px 0; font-size: .76rem; color: var(--quiet); }
+    tr.evidence-row table { font-size: .78rem; margin: 0 0 10px; }
+    tr.evidence-row th, tr.evidence-row td { padding: 5px 10px; }
+    .blocked { color: var(--green); }
+    .pending { color: var(--amber); font-weight: 600; }
+    .empty { padding: 22px 16px; color: var(--quiet); }
+    .guide { margin: 0; padding: 9px 16px; font-size: .8rem; color: var(--ink); background: #f7f9f9; border-bottom: 1px solid var(--line); }
+
+    .grid-wrap { overflow-x: auto; }
+    .grid-table td, .grid-table th { text-align: center; white-space: nowrap; padding: 8px 10px; }
+    .grid-table th:first-child, .grid-table td:first-child { text-align: left; padding-left: 16px; }
+    .grid-table td small { color: var(--faint); }
+    .grid-table td.over-cell { background: var(--red-bg); }
+    .oversold { color: var(--red); font-weight: 700; }
+    .sold-out, .closed { color: var(--faint); }
+    .grid-table tbody tr:last-child td { border-bottom: 0; }
+    .legend { padding: 10px 16px; border-top: 1px solid var(--line); }
+
+    .delays { display: grid; grid-template-columns: 1fr 1fr; }
+    .delays > div { padding: 12px 16px; }
+    .delays > div + div { border-left: 1px solid var(--line); }
+    .delays p { margin: 4px 0 0; font-size: .86rem; }
+    @media (max-width: 760px) {
+      .kpis { grid-template-columns: 1fr 1fr; }
+      .kpi:nth-child(3) { border-left: 0; }
+      .kpi:nth-child(n+3) { border-top: 1px solid var(--line); }
+      .delays { grid-template-columns: 1fr; }
+      .delays > div + div { border-left: 0; border-top: 1px solid var(--line); }
+      .target { margin-left: 0; }
+    }
   </style>
 </head>
 <body>
-<main class="container-fluid">
-  <h1>재고 동기화 운영 화면</h1>
-  <p><small>읽기 전용 화면입니다. 재고와 예약을 바꾸는 기능은 없습니다. 알림 목록은 5초마다 새로 고칩니다.</small></p>
-
-  <section>
-    <h2>지표</h2>
-    <div class="grid">
-      <article th:with="d=${metrics.detection}">
-        <header>감지 지연 (수신 → 감지)</header>
-        <p>표본 <strong th:text="${d.samples}">0</strong>건</p>
-        <p th:if="${d.p50Ms != null}">
-          p50 <strong th:text="${d.p50Ms} + ' ms'">-</strong>,
-          p95 <strong th:text="${d.p95Ms} + ' ms'">-</strong>,
-          최대 <strong th:text="${d.maxMs} + ' ms'">-</strong>
-        </p>
-        <p th:if="${d.p50Ms == null}"><small>끝난 표본이 없습니다.</small></p>
-      </article>
-      <article th:with="b=${metrics.blocking}">
-        <header>차단 지연 (감지 → 모든 채널에 잔여 0 전달)</header>
-        <p>표본 <strong th:text="${b.samples}">0</strong>건, 대기 <strong th:text="${b.pending}">0</strong>건</p>
-        <p th:if="${b.p50Ms != null}">
-          p50 <strong th:text="${b.p50Ms} + ' ms'">-</strong>,
-          p95 <strong th:text="${b.p95Ms} + ' ms'">-</strong>,
-          최대 <strong th:text="${b.maxMs} + ' ms'">-</strong>
-        </p>
-        <p th:if="${b.p50Ms == null}"><small>끝난 표본이 없습니다.</small></p>
-      </article>
+<header class="topbar">
+  <div class="in">
+    <strong>객실 재고 운영</strong>
+    <span class="live"><i aria-hidden="true"></i>초과 예약 목록은 5초마다 갱신</span>
+    <a th:if="${demoRun != null}" th:href="@{/ops}">최근 전체 알림 보기</a>
+  </div>
+</header>
+<main class="board">
+  <section th:fragment="alerts" id="alerts"
+           th:attr="hx-get=${demoRun == null} ? @{/ops/alerts} : @{/ops/alerts(demoRun=${demoRun})}"
+           hx-trigger="every 5s" hx-swap="outerHTML">
+    <div class="panel kpis" aria-label="처리 현황">
+      <div class="kpi" th:classappend="${summary.openReservations > 0} ? 'bad' : 'ok'">
+        <span>초과 예약</span><b th:text="|${summary.openReservations}건|">3건</b>
+      </div>
+      <div class="kpi">
+        <span>영향받는 숙박일·객실</span><b th:text="|${summary.stays}곳|">1곳</b>
+      </div>
+      <div class="kpi" th:classappend="${summary.shortStays > 0} ? 'bad'">
+        <span>후보 객실이 모자란 곳</span><b th:text="|${summary.shortStays}곳|">0곳</b>
+      </div>
+      <div class="kpi" th:classappend="${#lists.isEmpty(summary.pendingChannels)} ? 'ok' : 'warn'">
+        <span>판매 중지를 기다리는 채널</span>
+        <b class="text" th:text="${#lists.isEmpty(summary.pendingChannels)} ? '없음' : ${#strings.listJoin(summary.pendingChannels, ', ')}">없음</b>
+      </div>
     </div>
-  </section>
 
-  <section th:fragment="alerts" id="alerts" hx-get="/ops/alerts" hx-trigger="every 5s" hx-swap="outerHTML">
-    <h2>오버부킹 알림 <small th:text="'(' + ${#lists.size(alerts)} + '건)'">(0건)</small></h2>
-    <p th:if="${#lists.isEmpty(alerts)}">감지된 오버부킹이 없습니다.</p>
-    <article th:each="alert : ${alerts}" class="alert-card"
-             th:classappend="${alert.status.name() == 'CANCELLED'} ? 'cancelled'">
-      <header>
-        <strong th:text="${alert.channelCode} + ' / ' + ${alert.channelReservationId}">OTA_A / N-0001</strong>
-        <span>
-          <span th:text="${alert.status.name() == 'CANCELLED'} ? '취소됨' : '확정'">확정</span>
-          · 알림 전달 <span th:text="${alert.alertDelivery}">PENDING</span>
-        </span>
-      </header>
-      <p>
-        <span th:text="${alert.roomTypeCode}">GN-DLX-DBL</span>,
-        <span th:text="${alert.checkIn} + ' ~ ' + ${alert.checkOut}">2028-01-10 ~ 2028-01-11</span>
-        (<span th:text="${alert.channelType}">NOTIFY</span>),
-        감지 <span th:text="${#temporals.format(alert.detectedAt.atZone(zone), 'yyyy-MM-dd HH:mm:ss.SSS')}">-</span>
-      </p>
-      <table>
+    <div class="panel">
+      <div class="panel-head">
+        <h2><span th:text="${demoRun == null} ? '최근 오버부킹 알림' : '이번 데모의 초과 예약'"></span>
+          <small th:text="|${#lists.size(alerts)}건|"></small></h2>
+        <p class="note">같은 숙박일·객실의 초과 예약을 묶고, 같은 지점의 상위 객실 중 숙박 기간 내내 남은 방을 후보로 보여 줍니다.</p>
+      </div>
+      <p class="guide" th:unless="${#lists.isEmpty(alerts)}">옮길 예약은 운영 정책(예약 시각, 채널 우선순위 등)에 따라 정하고, 재배정과 고객 연락은 객실 배정 시스템에서 합니다. 이 화면은 처리 결과를 기록하지 않으므로, 예약이 취소될 때만 상태가 바뀝니다.</p>
+      <p class="empty" th:if="${#lists.isEmpty(alerts)}"
+         th:text="${demoRun == null} ? '감지된 초과 예약이 없습니다.' : '이 실행에서 감지된 초과 예약이 없습니다.'"></p>
+      <table class="work" th:unless="${#lists.isEmpty(alerts)}">
         <thead>
-        <tr><th>숙박일</th><th>사유</th><th>초과</th><th>채널 차단</th></tr>
+        <tr><th>예약번호</th><th>채널</th><th>감지 시각</th><th>상태</th><th>운영 알림</th></tr>
         </thead>
-        <tbody>
-        <tr th:each="date : ${alert.dates}">
-          <td th:text="${date.stayDate}">2028-01-10</td>
-          <td th:text="${date.kind.name() == 'OVERSOLD'} ? '초과 판매' : '재고 미개방'">초과 판매</td>
-          <td th:text="${date.oversoldBy != null} ? ${date.oversoldBy} + '실' : '-'">1실</td>
-          <td>
-            <span th:if="${#lists.isEmpty(date.channels)}">해당 없음</span>
-            <span th:each="sync : ${date.channels}"
-                  th:class="${sync.state.name() == 'BLOCKED'} ? 'blocked' : 'pending'"
-                  th:text="${sync.channelCode} + (${sync.state.name() == 'BLOCKED'} ? ' 차단 ' : ' 대기 ')">DIRECT 차단</span>
+        <tbody th:each="group : ${groups}" class="group">
+        <tr class="group-row">
+          <td colspan="5">
+            <div class="group-line">
+              <strong th:text="${roomNames[group.roomTypeCode]}">Deluxe Double</strong>
+              <span class="stay" th:text="|${group.checkIn} 체크인 → ${group.checkOut} 체크아웃 · ${group.nights}박|"></span>
+              <span class="tag" th:classappend="${group.needed > 0} ? 'over' : 'done'"
+                    th:text="${group.needed > 0} ? |초과 ${group.needed}건| : '모두 취소됨'">초과 3건</span>
+              <span class="tag muted" th:if="${group.needed > 0 and group.notOpen}">재고 미개방 날짜 포함</span>
+              <span class="tag ok" th:if="${group.needed > 0 and !group.notOpen and #lists.isEmpty(group.pendingChannels)}">모든 채널 판매 중지</span>
+              <span class="tag wait" th:if="${group.needed > 0 and !#lists.isEmpty(group.pendingChannels)}"
+                    th:text="|판매 중지 대기: ${#strings.listJoin(group.pendingChannels, ', ')}|"></span>
+              <span class="target" th:if="${group.needed > 0}" th:classappend="${group.covered} ? 'covered' : 'short'">
+                재배정 후보
+                <th:block th:if="${#lists.isEmpty(group.candidates)}">없음</th:block>
+                <th:block th:each="candidate, it : ${group.candidates}"><b th:text="${roomNames[candidate.roomTypeCode]}">Junior Suite</b>
+                  <th:block th:text="|최소 잔여 ${candidate.minAvailable}실${it.last ? '' : ', '}|"></th:block></th:block>
+                · <th:block th:text="${group.covered} ? |${group.needed}건 필요, ${group.capacity}실 가능| : |부족: ${group.needed}건 필요, ${group.capacity}실 가능|">3건 필요, 3실 가능</th:block>
+              </span>
+            </div>
+          </td>
+        </tr>
+        <tr th:each="alert : ${group.open}">
+          <td class="id" th:text="${alert.channelReservationId}">N-0005</td>
+          <td th:text="${alert.channelCode}">OTA_B</td>
+          <td th:text="${#temporals.format(alert.detectedAt.atZone(zone), 'MM-dd HH:mm:ss')}">12-13 20:26:32</td>
+          <td><span class="tag over">처리 대기</span></td>
+          <td th:switch="${alert.alertDelivery.name()}">
+            <span th:case="'DELIVERED'" class="blocked">전달됨</span>
+            <span th:case="'FAILED'" class="pending">재시도 대기</span>
+            <span th:case="*" class="pending">전달 대기</span>
+          </td>
+        </tr>
+        <tr th:each="alert : ${group.cancelled}" class="cancelled">
+          <td class="id" th:text="${alert.channelReservationId}">N-0003</td>
+          <td th:text="${alert.channelCode}">OTA_A</td>
+          <td th:text="${#temporals.format(alert.detectedAt.atZone(zone), 'MM-dd HH:mm:ss')}">12-13 20:26:32</td>
+          <td><span class="tag done">취소됨</span></td>
+          <td>-</td>
+        </tr>
+        <tr class="evidence-row">
+          <td colspan="5">
+            <details>
+              <summary>감지 기록과 채널별 판매 중지 보기</summary>
+              <table>
+                <thead>
+                <tr><th>예약번호</th><th>숙박일</th><th>사유</th><th>감지 당시 초과</th><th>채널 판매 중지</th></tr>
+                </thead>
+                <tbody>
+                <th:block th:each="alert : ${group.open}">
+                  <tr th:each="date : ${alert.dates}">
+                    <td th:text="${alert.channelReservationId}">N-0005</td>
+                    <td th:text="${date.stayDate}">2028-01-10</td>
+                    <td th:text="${date.kind.name() == 'OVERSOLD'} ? '초과 판매' : '재고 미개방'">초과 판매</td>
+                    <td th:text="${date.oversoldBy != null} ? ${date.oversoldBy} + '실' : '-'">1실</td>
+                    <td>
+                      <span th:if="${#lists.isEmpty(date.channels)}">해당 없음</span>
+                      <span th:each="sync : ${date.channels}"
+                            th:class="${sync.state.name() == 'BLOCKED'} ? 'blocked' : 'pending'"
+                            th:text="${sync.channelCode} + (${sync.state.name() == 'BLOCKED'} ? ' 중지 ' : ' 대기 ')">DIRECT 중지</span>
+                    </td>
+                  </tr>
+                </th:block>
+                </tbody>
+              </table>
+            </details>
           </td>
         </tr>
         </tbody>
       </table>
-      <footer>
-        재배정 후보:
-        <span th:if="${#lists.isEmpty(alert.candidates)}">후보 없음</span>
-        <span th:each="candidate, it : ${alert.candidates}"
-              th:text="${candidate.roomTypeCode} + ' (등급 ' + ${candidate.grade} + ', 최소 잔여 ' + ${candidate.minAvailable} + ')' + (${it.last} ? '' : ', ')">
-          GN-JNR-STE (등급 3, 최소 잔여 5)
-        </span>
-        <br><small>후보는 지금 재고 기준의 제안이며 객실을 잡아 두지 않습니다. 배정 전에 다시 확인하세요.</small>
-      </footer>
-    </article>
+    </div>
   </section>
 
-  <section>
-    <h2>재고 (오늘부터 14일)</h2>
-    <p th:if="${#lists.isEmpty(grid)}">기간 안에 개방된 재고가 없습니다.</p>
-    <figure th:unless="${#lists.isEmpty(grid)}">
+  <section class="panel">
+    <div class="panel-head">
+      <h2>객실 재고 <small>오늘부터 14일, 남은 방 / 전체</small></h2>
+      <p class="note">빨간 칸은 초과 판매된 날짜이고, 넘은 객실 수를 표시합니다.</p>
+    </div>
+    <p class="empty" th:if="${#lists.isEmpty(grid)}">기간 안에 개방된 재고가 없습니다.</p>
+    <div class="grid-wrap" th:unless="${#lists.isEmpty(grid)}">
       <table class="grid-table">
         <thead>
         <tr>
@@ -115,7 +225,7 @@
             <strong th:text="${row.roomTypeName}">Deluxe Double</strong>
             <br><small th:text="${row.roomTypeCode} + ' · 등급 ' + ${row.grade}">GN-DLX-DBL · 등급 2</small>
           </td>
-          <td th:each="cell : ${row.cells}">
+          <td th:each="cell : ${row.cells}" th:classappend="${cell != null and cell.oversoldBy > 0} ? 'over-cell'">
             <span th:if="${cell == null}" class="closed">미개방</span>
             <span th:if="${cell != null and cell.oversoldBy > 0}" class="oversold"
                   th:text="'+' + ${cell.oversoldBy} + ' 초과'">+1 초과</span>
@@ -126,8 +236,32 @@
         </tr>
         </tbody>
       </table>
-    </figure>
-    <p><small>칸의 값은 잔여 / 전체 객실 수입니다. 초과 판매된 날짜는 넘은 객실 수를 표시합니다.</small></p>
+    </div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-head">
+      <h2>감지·차단 지연</h2>
+      <p class="note">화면을 연 시점의 값입니다. 새로 고치면 다시 계산합니다.</p>
+    </div>
+    <div class="delays">
+      <div th:with="d=${metrics.detection}">
+        <span class="note">감지 지연 (예약 수신 → 초과 감지)</span>
+        <p>표본 <strong th:text="${d.samples}">0</strong>건
+          <th:block th:if="${d.p50Ms != null}">· p50 <strong th:text="${d.p50Ms} + ' ms'">-</strong>
+            · p95 <strong th:text="${d.p95Ms} + ' ms'">-</strong> · 최대 <strong th:text="${d.maxMs} + ' ms'">-</strong></th:block>
+        </p>
+        <p class="note" th:if="${d.p50Ms == null}">끝난 표본이 없습니다.</p>
+      </div>
+      <div th:with="b=${metrics.blocking}">
+        <span class="note">차단 지연 (초과 감지 → 모든 채널에 남은 방 0 전달)</span>
+        <p>표본 <strong th:text="${b.samples}">0</strong>건, 대기 <strong th:text="${b.pending}">0</strong>건
+          <th:block th:if="${b.p50Ms != null}">· p50 <strong th:text="${b.p50Ms} + ' ms'">-</strong>
+            · p95 <strong th:text="${b.p95Ms} + ' ms'">-</strong> · 최대 <strong th:text="${b.maxMs} + ' ms'">-</strong></th:block>
+        </p>
+        <p class="note" th:if="${b.p50Ms == null}">끝난 표본이 없습니다.</p>
+      </div>
+    </div>
   </section>
 </main>
 </body>

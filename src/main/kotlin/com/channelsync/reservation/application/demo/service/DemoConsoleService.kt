@@ -134,13 +134,13 @@ class DemoConsoleService(
                     { origin -> sender.create(channels[n % channels.size], reservationId(tag, n), date, origin) }
                 },
             )
-        }
+        }.copy(demoRun = tag)
     }
 
     private fun mixedTypes(tag: String): ScenarioRun {
         val date =
             data.latestOversoldDate(DEMO_ROOM_TYPE)
-                ?: return skipped(DemoScenario.MIXED_TYPES, "초과된 날짜가 없습니다. 먼저 '통보형 초과'를 실행하세요.")
+                ?: return skipped(DemoScenario.MIXED_TYPES, "방이 넘친 날이 없습니다. 'OTA가 이미 판 예약 5건'을 먼저 실행하세요.")
         return send(DemoScenario.MIXED_TYPES, date, concurrent = false) {
             val origin = System.nanoTime()
             listOf(sender.create(DIRECT, reservationId(tag, 1), date, origin))
@@ -150,7 +150,7 @@ class DemoConsoleService(
     private fun cancelOverbooked(): ScenarioRun {
         val reservation =
             data.latestOverbookedReservation(DEMO_ROOM_TYPE)
-                ?: return skipped(DemoScenario.CANCEL_OVERBOOKED, "취소할 초과 예약이 없습니다. 먼저 '통보형 초과'를 실행하세요.")
+                ?: return skipped(DemoScenario.CANCEL_OVERBOOKED, "취소할 넘친 예약이 없습니다. 'OTA가 이미 판 예약 5건'을 먼저 실행하세요.")
         return send(DemoScenario.CANCEL_OVERBOOKED, reservation.checkIn, concurrent = false) {
             val origin = System.nanoTime()
             listOf(sender.cancel(reservation.channelCode, reservation.channelReservationId, origin))

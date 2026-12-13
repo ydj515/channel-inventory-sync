@@ -36,7 +36,12 @@ interface OpsQueryPort {
     ): List<InventoryDay>
 
     /** The [limit] overbooked reservations detected last, latest first. */
-    fun latestAlerts(limit: Int): List<AlertRecord>
+    fun latestAlerts(
+        limit: Int,
+        reservationPrefix: String?,
+    ): List<AlertRecord>
+
+    fun roomTypeNames(codes: Set<String>): Map<String, String>
 
     /**
      * Detected dates of each reservation in [reservationIds], in date order, as the alert recorded them,

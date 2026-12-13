@@ -50,8 +50,11 @@ class OpsQueryService(
      * The candidates are looked up now, from the ledger of this moment, and hold no room: the operator
      * checks again before assigning (rule 9).
      */
-    fun alerts(limit: Int = DEFAULT_ALERT_LIMIT): List<AlertView> {
-        val records = opsQueryPort.latestAlerts(limit)
+    fun alerts(
+        limit: Int = DEFAULT_ALERT_LIMIT,
+        reservationPrefix: String? = null,
+    ): List<AlertView> {
+        val records = opsQueryPort.latestAlerts(limit, reservationPrefix)
         val dates = opsQueryPort.alertDates(records.map { it.reservationId })
         return records.map { record ->
             AlertView(
@@ -68,6 +71,17 @@ class OpsQueryService(
                 alertDelivery = record.alertDelivery,
             )
         }
+    }
+
+    fun roomTypeNames(alerts: List<AlertView>): Map<String, String> {
+        val codes =
+            buildSet {
+                alerts.forEach { alert ->
+                    add(alert.roomTypeCode)
+                    alert.candidates.forEach { add(it.roomTypeCode) }
+                }
+            }
+        return opsQueryPort.roomTypeNames(codes)
     }
 
     fun metrics(): OpsMetrics = opsQueryPort.metrics()
