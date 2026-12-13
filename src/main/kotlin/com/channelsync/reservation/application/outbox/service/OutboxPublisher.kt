@@ -8,6 +8,7 @@ import com.channelsync.reservation.domain.outbox.model.AlertDelivery
 import com.channelsync.reservation.domain.outbox.model.DeliveryRetryPolicy
 import com.channelsync.reservation.domain.outbox.model.OutboxDelivery
 import com.channelsync.reservation.domain.outbox.model.SnapshotDelivery
+import com.channelsync.reservation.domain.outbox.model.UnreadableDelivery
 import org.slf4j.LoggerFactory
 import java.time.Instant
 
@@ -40,11 +41,14 @@ class OutboxPublisher(
      *
      * Each batch is read again from the lowest due id. Every row handled leaves the due set (delivered,
      * superseded, or failed with a retry time after [now]), so the poll ends when a read comes back empty.
+     * Rows committed with an id above the highest one at the start are left for the next poll, so that the
+     * poll ends while reservations keep coming in and the next one comes round to the failed rows again.
      */
     fun publishDue(now: Instant) {
+        val upTo = deliveries.lastId()
         val handled = HashSet<Long>()
         while (true) {
-            val batch = deliveries.due(now, batchSize)
+            val batch = deliveries.due(now, upTo, batchSize)
             if (batch.isEmpty()) return
             check(batch.any { it.id !in handled }) { "Rows ${batch.map { it.id }} stayed due after this poll" }
             batch.filter { handled.add(it.id) }.forEach { publish(it, now) }
@@ -65,7 +69,19 @@ class OutboxPublisher(
         ) {
             val failures = delivery.attemptCount + 1
             val retryAt = retryPolicy.nextRetryAt(failures, now)
-            log.warn("Delivery {} failed {} times, retrying at {}", delivery.id, failures, retryAt, failure)
+            if (retryPolicy.reachesLimit(failures)) {
+                log.error(
+                    "Delivery {} reached the alert threshold of {} failures, still retrying at {}: " +
+                        "hand it over to reconciliation or manual reprocessing ({})",
+                    delivery.id,
+                    failures,
+                    retryAt,
+                    delivery,
+                    failure,
+                )
+            } else {
+                log.warn("Delivery {} failed {} times, retrying at {}", delivery.id, failures, retryAt, failure)
+            }
             deliveries.markFailed(delivery.id, failures, retryAt)
             return
         }
@@ -76,6 +92,10 @@ class OutboxPublisher(
         when (delivery) {
             is SnapshotDelivery -> {
                 channels.send(delivery.snapshot)
+            }
+
+            is UnreadableDelivery -> {
+                error("Delivery ${delivery.id} cannot be read: ${delivery.reason}")
             }
 
             is AlertDelivery -> {

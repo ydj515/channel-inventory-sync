@@ -1,6 +1,7 @@
 package com.channelsync.reservation.application.outbox.port.out
 
 import com.channelsync.reservation.domain.outbox.model.OutboxDelivery
+import com.channelsync.reservation.domain.outbox.model.UnreadableDelivery
 import java.time.Instant
 
 /**
@@ -8,14 +9,24 @@ import java.time.Instant
  * transaction or lock while it calls a channel.
  */
 interface OutboxDeliveryPort {
+    /** The highest id committed so far, or 0 without any row. */
+    fun lastId(): Long
+
     /**
      * Up to [limit] rows due at [now], lowest id first: `PENDING`, or `FAILED` with a retry time at or
      * before [now]. Read anew from the lowest id on every call, never from a position remembered from an
      * earlier call: a row whose transaction committed late may have a lower id than rows already
      * published (rule 9, `id > last_id` is forbidden).
+     *
+     * Rows above [upTo] are left for a later call. That bounds one poll while rows keep coming in; it is
+     * not a cursor, since the lower end is always the lowest due id.
+     *
+     * A row that does not read as a message comes back as an [UnreadableDelivery] instead of failing the
+     * whole read.
      */
     fun due(
         now: Instant,
+        upTo: Long,
         limit: Int,
     ): List<OutboxDelivery>
 

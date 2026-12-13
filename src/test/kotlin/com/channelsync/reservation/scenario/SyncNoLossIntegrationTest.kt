@@ -11,6 +11,7 @@ import com.channelsync.reservation.support.FakeChannelReceiver
 import com.channelsync.reservation.support.IntegrationTest
 import com.channelsync.reservation.support.OTA_A
 import com.channelsync.reservation.support.ReservationApi
+import com.channelsync.reservation.support.STANDARD_DOUBLE
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.springframework.beans.factory.annotation.Autowired
@@ -28,6 +29,9 @@ private val NIGHT: LocalDate = LocalDate.of(2027, 9, 1)
 private val SECOND_NIGHT: LocalDate = NIGHT.plusDays(1)
 
 private const val TOTAL = 5
+
+// Cap of the rows a test writes while a poll runs, so that a poll that never ends still ends the test.
+private const val MAX_INFLOW = 20
 
 // Far enough after a failure for every retry backoff to have passed, short of the exhausted interval.
 private val NEXT_DAY: Duration = Duration.ofDays(1)
@@ -146,7 +150,41 @@ class SyncNoLossIntegrationTest(
         val rows = fixture.deliveries().associateBy { it.id }
         assertEquals(DELIVERED, rows.getValue(newer).status)
         assertEquals(SUPERSEDED, rows.getValue(older).status)
+        assertTrue(channels.sendCalls.none { it.version == 1L }, "a superseded row is not sent")
         assertEquals(snapshot(OTA_A, NIGHT, available = 3, version = 2), held(OTA_A, NIGHT))
+    }
+
+    /**
+     * Rows keep coming in while a poll runs, as reservations do. The poll still ends: it publishes the
+     * rows that were there when it started and leaves the later ones to the next poll, which starts again
+     * from the lowest due id and so also comes round to the rows that failed.
+     */
+    @Test
+    fun `동기화 무유실 (2) 발행기를 멈춘 상태에서 커밋 후 기동 (폴링 중에 커밋된 행은 다음 폴링에서 발행)`() {
+        openNights(NIGHT)
+        confirm(CreateRequest("D-0001", DELUXE_DOUBLE, NIGHT, SECOND_NIGHT))
+        val atStart = fixture.deliveries().map { it.id }
+        val writtenDuringPoll = mutableListOf<Long>()
+        channels.afterTaking {
+            if (writtenDuringPoll.size < MAX_INFLOW) {
+                val night = NIGHT.plusDays(writtenDuringPoll.size + 1L)
+                writtenDuringPoll += fixture.insertSnapshotDelivery(OTA_A, DELUXE_DOUBLE, night, TOTAL, version = 1)
+            }
+        }
+
+        publisher.publishDue(fixture.databaseNow())
+
+        val rows = fixture.deliveries().associateBy { it.id }
+        atStart.forEach { assertEquals(DELIVERED, rows.getValue(it).status, "${rows[it]}") }
+        assertEquals(atStart.size, writtenDuringPoll.size, "one row written per delivery of the poll")
+        writtenDuringPoll.forEach {
+            assertEquals(PENDING, rows.getValue(it).status, "left to the next poll: ${rows[it]}")
+        }
+
+        channels.afterTaking(null)
+        publisher.publishDue(fixture.databaseNow())
+
+        fixture.deliveries().forEach { assertEquals(DELIVERED, it.status, "$it") }
     }
 
     /**
@@ -198,9 +236,10 @@ class SyncNoLossIntegrationTest(
     /**
      * One channel fails while the others take the snapshot. The others are sent once and never again;
      * only the failed channel is retried. Neither the others' delivery of the same version nor a higher
-     * version queued for another channel ends the failed row: the key of SUPERSEDED includes the
-     * channel. The higher version is written by hand, since the application writes every channel's row
-     * of a change together.
+     * version queued for another channel ends the failed row, nor one of the same channel for another
+     * room type or another night: the key of SUPERSEDED is the channel, room type and night together. The
+     * higher versions are written by hand, since the application writes every channel's row of a change
+     * together.
      */
     @Test
     fun `동기화 무유실 (5) 두 채널 중 한 채널 어댑터만 실패`() {
@@ -214,20 +253,23 @@ class SyncNoLossIntegrationTest(
         fixture.deliveries().forEach {
             assertEquals(if (it.targetChannel == OTA_A) FAILED else DELIVERED, it.status, "$it")
         }
+        val failedId = fixture.deliveries().single { it.targetChannel == OTA_A }.id
         val otherChannelNewer =
             fixture.insertSnapshotDelivery(DIRECT, DELUXE_DOUBLE, NIGHT, available = TOTAL - 1, version = 2)
+        fixture.insertSnapshotDelivery(OTA_A, STANDARD_DOUBLE, NIGHT, available = TOTAL, version = 2)
+        fixture.insertSnapshotDelivery(OTA_A, DELUXE_DOUBLE, SECOND_NIGHT, available = TOTAL, version = 2)
 
         publisher.publishDue(pollAt.plus(NEXT_DAY))
 
-        val failed = latestOf(OTA_A)
-        assertEquals(FAILED, failed.status, "another channel's version does not end it: $failed")
+        val failed = rowOf(failedId)
+        assertEquals(FAILED, failed.status, "no higher version of another key ends it: $failed")
         assertEquals(2, failed.attemptCount, "$failed")
         assertEquals(DELIVERED, fixture.deliveries().single { it.id == otherChannelNewer }.status)
 
         channels.recover(OTA_A)
         publisher.publishDue(pollAt.plus(NEXT_DAY).plus(NEXT_DAY))
 
-        assertEquals(DELIVERED, latestOf(OTA_A).status)
+        assertEquals(DELIVERED, rowOf(failedId).status)
         assertEquals(snapshot(OTA_A, NIGHT, available = TOTAL - 1, version = 1), held(OTA_A, NIGHT))
         val sentPerChannel = channels.sendCalls.groupingBy { it.channelCode to it.version }.eachCount()
         fixture.channelCodes().filter { it != OTA_A }.forEach { channel ->
@@ -243,6 +285,8 @@ class SyncNoLossIntegrationTest(
     private fun confirm(request: CreateRequest) {
         assertOk(confirmedBody(DIRECT, request), api.create(DIRECT, request))
     }
+
+    private fun rowOf(id: Long): DeliveryRow = fixture.deliveries().single { it.id == id }
 
     private fun latestOf(channel: String): DeliveryRow =
         fixture.deliveries().filter { it.targetChannel == channel }.maxBy { it.version ?: 0L }

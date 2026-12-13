@@ -14,6 +14,7 @@ import com.channelsync.reservation.support.IntegrationTest
 import com.channelsync.reservation.support.JUNIOR_SUITE
 import com.channelsync.reservation.support.OTA_A
 import com.channelsync.reservation.support.PRESIDENTIAL_SUITE
+import com.channelsync.reservation.support.PROPERTY_CODE
 import com.channelsync.reservation.support.ReservationApi
 import com.channelsync.reservation.support.STANDARD_DOUBLE
 import org.junit.jupiter.api.BeforeEach
@@ -30,6 +31,9 @@ private val CHECK_OUT: LocalDate = NIGHT.plusDays(1)
 
 private const val JUNIOR_GRADE = 3
 private const val PRESIDENTIAL_GRADE = 4
+
+// Added by a test, so that grade order differs from both id order and code order.
+private const val LATE_JUNIOR_SUITE = "GN-ZZZ-STE"
 
 /**
  * "알림의 재배정 후보": the alert written at detection carries no candidates, and the publisher looks
@@ -66,20 +70,49 @@ class AlertCandidatesIntegrationTest(
      */
     @Test
     fun `알림의 재배정 후보 (감지 뒤 생긴 상위 타입의 잔여를 발행 시점 기준 등급 순으로 담음)`() {
-        fixture.openInventory(JUNIOR_SUITE, NIGHT, total = 0)
-        fixture.openInventory(PRESIDENTIAL_SUITE, NIGHT, total = 0)
+        fixture.addRoomType(PROPERTY_CODE, LATE_JUNIOR_SUITE, JUNIOR_GRADE)
+        listOf(JUNIOR_SUITE, PRESIDENTIAL_SUITE, LATE_JUNIOR_SUITE).forEach {
+            fixture.openInventory(it, NIGHT, total = 0)
+        }
         detectOverbooking()
         fixture.setTotal(JUNIOR_SUITE, NIGHT, total = 3)
         fixture.setTotal(PRESIDENTIAL_SUITE, NIGHT, total = 1)
+        fixture.setTotal(LATE_JUNIOR_SUITE, NIGHT, total = 2)
 
         publisher.publishDue(fixture.databaseNow())
 
         assertPublishedAlert(
             listOf(
                 ReassignmentCandidate(JUNIOR_SUITE, JUNIOR_GRADE, minAvailable = 3),
+                ReassignmentCandidate(LATE_JUNIOR_SUITE, JUNIOR_GRADE, minAvailable = 2),
                 ReassignmentCandidate(PRESIDENTIAL_SUITE, PRESIDENTIAL_GRADE, minAvailable = 1),
             ),
         )
+    }
+
+    /**
+     * An alert row that does not read as an alert, as a hand-made row or a changed payload format could
+     * leave. It fails alone and is retried like a refused delivery; the rows after it are published.
+     */
+    @Test
+    fun `알림의 재배정 후보 (읽을 수 없는 알림 행은 실패로 남고 다른 행의 발행을 막지 않음)`() {
+        detectOverbooking()
+        fixture.replaceAlertPayloads("{}")
+        val pollAt = fixture.databaseNow()
+
+        publisher.publishDue(pollAt)
+
+        val alertRow = fixture.deliveries().single { it.eventType == "OVERBOOKING_DETECTED" }
+        assertEquals("FAILED", alertRow.status, "$alertRow")
+        assertEquals(1, alertRow.attemptCount, "$alertRow")
+        assertTrue(alertRow.nextRetryAt?.isAfter(pollAt) == true, "$alertRow")
+        assertTrue(operators.taken.isEmpty())
+        val snapshots = fixture.deliveries().filter { it.eventType != "OVERBOOKING_DETECTED" }
+        snapshots.forEach { assertTrue(it.status in setOf("DELIVERED", "SUPERSEDED"), "published: $it") }
+        fixture.channelCodes().forEach { channel ->
+            val latest = snapshots.filter { it.targetChannel == channel }.maxOf { it.version ?: 0L }
+            assertEquals(latest, channels.holds(channel, DELUXE_DOUBLE, NIGHT)?.version, channel)
+        }
     }
 
     /** At detection the upper types have rooms; by publishing time none is left, so the list is empty. */

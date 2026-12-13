@@ -15,6 +15,16 @@ sealed interface OutboxDelivery {
     val attemptCount: Int
 }
 
+/**
+ * A row that does not read as a message, such as an alert whose payload lacks a field. It is recorded
+ * as failed like a delivery the port refused, so that it does not hold up the rows after it.
+ */
+data class UnreadableDelivery(
+    override val id: Long,
+    override val attemptCount: Int,
+    val reason: String,
+) : OutboxDelivery
+
 /** A snapshot for one channel. */
 data class SnapshotDelivery(
     override val id: Long,

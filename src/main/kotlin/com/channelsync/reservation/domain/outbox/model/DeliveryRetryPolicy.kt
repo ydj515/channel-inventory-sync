@@ -26,6 +26,13 @@ data class DeliveryRetryPolicy(
         require(exhaustedInterval >= maxBackoff) { "exhaustedInterval $exhaustedInterval is below $maxBackoff" }
     }
 
+    /**
+     * Whether the [failures]th failure is the one that reaches [maxAttempts]: the alert threshold, from
+     * which the row is retried only every [exhaustedInterval] and is handed over to reconciliation or
+     * manual reprocessing.
+     */
+    fun reachesLimit(failures: Int): Boolean = failures == maxAttempts
+
     /** The retry time of a row that failed at [now] for the [failures]th time. Always after [now]. */
     fun nextRetryAt(
         failures: Int,

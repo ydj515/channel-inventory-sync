@@ -396,6 +396,14 @@ class DatabaseFixture(
         insertRoomType(code = code, name = code, grade = grade, propertyCode = propertyCode)
     }
 
+    /** Overwrites the payload of every alert row, to make one that does not read as an alert. */
+    fun replaceAlertPayloads(json: String) {
+        jdbcClient
+            .sql("UPDATE outbox_delivery SET payload = CAST(:json AS jsonb) WHERE event_type = 'OVERBOOKING_DETECTED'")
+            .param("json", json)
+            .update()
+    }
+
     /** Every outbox row with its delivery state, in id order. */
     fun deliveries(): List<DeliveryRow> =
         jdbcClient
