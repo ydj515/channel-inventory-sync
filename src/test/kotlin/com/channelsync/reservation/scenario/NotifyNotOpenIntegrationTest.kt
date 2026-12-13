@@ -78,7 +78,7 @@ class NotifyNotOpenIntegrationTest(
      * still confirmed, records both nights as not deducted, and gets one alert listing both.
      */
     @Test
-    fun `미개방 날짜 (통보형, 전 숙박일 미개방)`() {
+    fun `미개방 날짜 (통보형) (전 숙박일 미개방)`() {
         val request = CreateRequest("N-0001", DELUXE_DOUBLE, FIRST_NIGHT, THIRD_NIGHT)
 
         val response = api.create(OTA_A, request)
