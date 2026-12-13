@@ -51,6 +51,14 @@ private val SEEDED_CHANNEL_TYPES =
 private val FLOW_DATA =
     Regex("""<script type="application/json" id="flow-data">(.*?)</script>""", RegexOption.DOT_MATCHES_ALL)
 
+/** Notices of "통보형 초과": every one changes the night, so each channel gets one snapshot per notice. */
+private const val OVERSELL_NOTICES = 5
+
+/** Target of the ops alert rows in the outbox panel, after the four channels. */
+private const val ALERT = "ALERT"
+private val OUTBOX_TARGETS = listOf(DIRECT, PARTNER, OTA_A, OTA_B, ALERT)
+private val OUTBOX_STATUSES = listOf("PENDING", "FAILED", "DELIVERED", "SUPERSEDED")
+
 private val PRE_RESERVE_CHANNELS = setOf(DIRECT, PARTNER)
 private val NOTIFY_CHANNELS = setOf(OTA_A, OTA_B)
 private val ALL_CHANNELS = PRE_RESERVE_CHANNELS + NOTIFY_CHANNELS
@@ -432,6 +440,74 @@ class DemoConsoleIntegrationTest(
     }
 
     @Test
+    fun `시연 Outbox 전달 현황`() {
+        val empty = api.get("demo/api/outbox")
+        assertEquals(200, empty.status, "outbox before any run")
+        assertTrue(!empty.body.has("stayDate"), "no date before any snapshot: ${empty.body}")
+        assertEquals(
+            OUTBOX_TARGETS,
+            empty.body
+                .get("targets")
+                .elements()
+                .map { it.get("target").stringValue() },
+        )
+        empty.body.get("targets").elements().forEach { target ->
+            OUTBOX_STATUSES.forEach { status -> assertEquals(0, target.get(status.lowercase()).intValue(), "$target") }
+        }
+        assertEquals(0, empty.body.get("rows").size(), "no row before any run")
+
+        assertEquals(200, api.post("demo/api/channels/$OTA_B/fault?enabled=true").status, "fault on")
+        val date = assertNotNull(run("notify-oversell").stayDate)
+        publisher.publishDueNow()
+
+        val failing = api.get("demo/api/outbox").body
+        assertEquals(date.toString(), failing.get("stayDate")?.stringValue(), "the date of the latest snapshot")
+        val counts = failing.outboxCounts()
+        ALL_CHANNELS.forEach { channel ->
+            val count = counts.getValue(channel)
+            assertEquals(0, count.getValue("PENDING"), "pending of $channel: $count")
+            assertEquals(OVERSELL_NOTICES, count.values.sum(), "one snapshot per change for $channel: $count")
+        }
+        assertEquals(1, counts.getValue(OTA_B).getValue("FAILED"), "the failing channel keeps its latest snapshot")
+        (ALL_CHANNELS - OTA_B).forEach { channel ->
+            assertEquals(0, counts.getValue(channel).getValue("FAILED"), "failed of $channel")
+            assertEquals(1, counts.getValue(channel).getValue("DELIVERED"), "delivered of $channel")
+        }
+        assertEquals(mapOf("PENDING" to 0, "FAILED" to 0, "DELIVERED" to 3, "SUPERSEDED" to 0), counts.getValue(ALERT))
+
+        val retried = failing.outboxRow(OTA_B, OVERSELL_NOTICES.toLong())
+        assertEquals("FAILED", retried.get("status").stringValue())
+        assertEquals("INVENTORY_SNAPSHOT", retried.get("eventType").stringValue())
+        assertEquals(0, retried.get("available").intValue(), "an oversold night is sent as 0")
+        assertEquals(1, retried.get("attemptCount").intValue(), "failed attempts of the row")
+        assertNotNull(retried.get("nextRetryAt")?.stringValue(), "a failed row waits for its retry")
+        assertNull(retried.get("deliveredAt"), "not delivered yet")
+        val alerts =
+            failing.get("rows").elements().filter { it.get("eventType").stringValue() == "OVERBOOKING_DETECTED" }
+        assertEquals(3, alerts.size, "the alerts of the date: $alerts")
+        assertTrue(alerts.none { it.has("channelCode") }, "an alert has no channel")
+
+        // The panel of the console page, as it polls the fragment.
+        assertTrue("hx-get=\"/demo/outbox\"" in api.get("demo").rawBody(), "the page polls the outbox panel")
+        val panel = api.get("demo/outbox")
+        assertEquals(200, panel.status, "outbox panel")
+        assertEquals(1, panel.rawBody().outboxCell(OTA_B, "FAILED"), "failed of $OTA_B in the panel")
+        assertEquals(0, panel.rawBody().outboxCell(OTA_A, "FAILED"), "failed of $OTA_A in the panel")
+
+        assertEquals(200, api.post("demo/api/channels/$OTA_B/fault?enabled=false").status, "fault off")
+        publisher.publishDue(fixture.databaseNow().plusSeconds(3600))
+
+        val recovered = api.get("demo/api/outbox").body
+        assertEquals(0, recovered.outboxCounts().getValue(OTA_B).getValue("FAILED"), "no failed row after the retry")
+        assertEquals(1, recovered.outboxCounts().getValue(OTA_B).getValue("DELIVERED"), "delivered by the retry")
+        val delivered = recovered.outboxRow(OTA_B, OVERSELL_NOTICES.toLong())
+        assertEquals("DELIVERED", delivered.get("status").stringValue())
+        assertEquals(1, delivered.get("attemptCount").intValue(), "the failed attempt; a delivery is not counted")
+        assertNotNull(delivered.get("deliveredAt")?.stringValue(), "delivered at")
+        assertEquals(0, api.get("demo/outbox").rawBody().outboxCell(OTA_B, "FAILED"), "failed of $OTA_B in the panel")
+    }
+
+    @Test
     fun `시연 날짜 소진`() {
         jdbcClient
             .sql(
@@ -554,6 +630,32 @@ class DemoConsoleIntegrationTest(
 }
 
 private fun ApiResponse.rawBody(): String = body.get("rawBody")?.stringValue() ?: body.toString()
+
+/** Rows of each target by status, as `GET /demo/api/outbox` counts them. */
+private fun JsonNode.outboxCounts(): Map<String, Map<String, Int>> =
+    get("targets").elements().associate { target ->
+        target.get("target").stringValue() to OUTBOX_STATUSES.associateWith { target.get(it.lowercase()).intValue() }
+    }
+
+/** The snapshot row of [channel] with [version] among the rows of the outbox panel. */
+private fun JsonNode.outboxRow(
+    channel: String,
+    version: Long,
+): JsonNode =
+    get("rows").elements().single {
+        it.get("channelCode")?.stringValue() == channel && it.get("version")?.longValue() == version
+    }
+
+/** The count the outbox panel shows for [target] and [status]. */
+private fun String.outboxCell(
+    target: String,
+    status: String,
+): Int {
+    val rowPattern = Regex("""<tr data-target="$target"[^>]*>(.*?)</tr>""", RegexOption.DOT_MATCHES_ALL)
+    val row = assertNotNull(rowPattern.find(this), "row of $target")
+    val cell = assertNotNull(Regex("""data-status="$status"[^>]*>\s*(\d+)\s*<""").find(row.groupValues[1]), row.value)
+    return cell.groupValues[1].toInt()
+}
 
 private fun ApiResponse.toScenarioRun(): ScenarioRun =
     ScenarioRun(

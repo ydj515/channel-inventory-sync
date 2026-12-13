@@ -2,10 +2,15 @@ package com.channelsync.reservation.presentation.demo.response
 
 import com.channelsync.reservation.application.demo.result.ChannelFault
 import com.channelsync.reservation.application.demo.result.DemoInventory
+import com.channelsync.reservation.application.demo.result.OutboxBoard
+import com.channelsync.reservation.application.demo.result.OutboxEntry
+import com.channelsync.reservation.application.demo.result.OutboxStatus
+import com.channelsync.reservation.application.demo.result.OutboxTargetCount
 import com.channelsync.reservation.application.demo.result.ScenarioRun
 import com.channelsync.reservation.application.demo.result.SeedRange
 import com.channelsync.reservation.application.demo.result.SentRequest
 import com.fasterxml.jackson.annotation.JsonInclude
+import java.time.Instant
 import java.time.LocalDate
 
 /** Answer of `POST /demo/api/scenarios/{scenario}`. `stayDate` is left out when the scenario sent nothing. */
@@ -102,3 +107,71 @@ data class SeedResponse(
 private const val TENTHS = 10.0
 
 private fun roundTenth(value: Double): Double = Math.round(value * TENTHS) / TENTHS
+
+/** Answer of `GET /demo/api/outbox`. `stayDate` is left out while no snapshot was written. */
+@JsonInclude(JsonInclude.Include.NON_NULL)
+data class OutboxResponse(
+    val stayDate: LocalDate?,
+    val targets: List<OutboxTargetResponse>,
+    val rows: List<OutboxRowResponse>,
+) {
+    companion object {
+        fun of(board: OutboxBoard) =
+            OutboxResponse(
+                stayDate = board.stayDate,
+                targets = board.targets.map(OutboxTargetResponse::of),
+                rows = board.recent.map(OutboxRowResponse::of),
+            )
+    }
+}
+
+/** Rows of one channel, or of the ops alerts (`ALERT`), by status. */
+data class OutboxTargetResponse(
+    val target: String,
+    val pending: Int,
+    val failed: Int,
+    val delivered: Int,
+    val superseded: Int,
+) {
+    companion object {
+        fun of(count: OutboxTargetCount) =
+            OutboxTargetResponse(
+                target = count.target,
+                pending = count.of(OutboxStatus.PENDING),
+                failed = count.of(OutboxStatus.FAILED),
+                delivered = count.of(OutboxStatus.DELIVERED),
+                superseded = count.of(OutboxStatus.SUPERSEDED),
+            )
+    }
+}
+
+/** One outbox row. Channel, version and rooms left are those of a snapshot and left out for an alert. */
+@JsonInclude(JsonInclude.Include.NON_NULL)
+data class OutboxRowResponse(
+    val id: Long,
+    val eventType: String,
+    val channelCode: String?,
+    val version: Long?,
+    val available: Int?,
+    val status: String,
+    val attemptCount: Int,
+    val nextRetryAt: Instant?,
+    val createdAt: Instant,
+    val deliveredAt: Instant?,
+) {
+    companion object {
+        fun of(entry: OutboxEntry) =
+            OutboxRowResponse(
+                id = entry.id,
+                eventType = entry.eventType,
+                channelCode = entry.channelCode,
+                version = entry.version,
+                available = entry.available,
+                status = entry.status.name,
+                attemptCount = entry.attemptCount,
+                nextRetryAt = entry.nextRetryAt,
+                createdAt = entry.createdAt,
+                deliveredAt = entry.deliveredAt,
+            )
+    }
+}

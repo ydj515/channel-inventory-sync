@@ -286,8 +286,10 @@ Outbox 이벤트 유형은 `OVERBOOKING_DETECTED`이고, 통보형 예약 1건�
 | `GET /demo` | 콘솔 화면. 시나리오 버튼, 요청 흐름 그림, 채널 장애 스위치, 운영 화면(`/ops`)을 함께 보여 줌 |
 | `POST /demo/scenarios/{scenario}` | 시나리오 실행. 결과를 화면 조각(HTML)으로 돌려줌. 실행했을 때만 조각에 요청 기록 표와 흐름 그림이 다시 보여 줄 실행 결과 JSON이 들어 있고, 실행하지 않았으면 안내만 있음 |
 | `POST /demo/channels/{channelCode}/fault?enabled=` | 채널 장애 켜기·끄기. 스위치 조각(HTML)을 돌려줌 |
+| `GET /demo/outbox` | Outbox 전달 현황 조각(HTML). 화면이 2초마다, 그리고 실행이나 스위치 뒤에 다시 읽음 |
 | `POST /demo/api/scenarios/{scenario}` | 시나리오 실행. 결과를 JSON으로 돌려줌 |
 | `POST /demo/api/channels/{channelCode}/fault?enabled=` | 채널 장애 켜기·끄기. `{"channelCode": "OTA_B", "failing": true}` |
+| `GET /demo/api/outbox` | Outbox 전달 현황(JSON). 아래 "Outbox 전달 현황" 참고 |
 | `POST /demo/api/seed` | 시연 데이터 넣기. 앱 시작 때도 한 번 실행함. `{"from": "...", "to": "..."}` |
 
 - `{scenario}`는 `pre-reserve-burst`, `notify-oversell`, `mixed-types`, `cancel-overbooked`, `duplicate-and-early-cancel`입니다. 그 밖의 값과 시드에 없는 채널 코드는 404입니다. 장애 스위치에 `enabled`가 없거나 `true`, `false`가 아니면 400(Spring 기본 오류 응답)입니다.
@@ -340,6 +342,30 @@ Outbox 이벤트 유형은 `OVERBOOKING_DETECTED`이고, 통보형 예약 1건�
 | `CANCEL_RECORDED` | 취소 선도착만 기록 | 취소 뒤 예약 상태가 `CANCELLED_BEFORE_CREATE` |
 | `RESTORED` | 취소, 1실 복구 | 취소이고 재고 행 버전이 올라감 |
 | `REFUSED` | 요청 오류 | HTTP 200이 아님 |
+
+Outbox 전달 현황(JSON):
+
+```json
+{
+  "stayDate": "2026-12-13",
+  "targets": [
+    { "target": "OTA_B", "pending": 0, "failed": 1, "delivered": 0, "superseded": 4 },
+    { "target": "ALERT", "pending": 0, "failed": 0, "delivered": 3, "superseded": 0 }
+  ],
+  "rows": [
+    {
+      "id": 23, "eventType": "INVENTORY_SNAPSHOT", "channelCode": "OTA_B", "version": 5, "available": 0,
+      "status": "FAILED", "attemptCount": 1, "nextRetryAt": "2026-12-13T10:30:02.120Z", "createdAt": "2026-12-13T10:30:00.981Z"
+    }
+  ]
+}
+```
+
+- 대상 날짜는 `GN-DLX-DBL` 재고 스냅샷 가운데 가장 최근 행(id 기준)의 숙박일입니다. 스냅샷이 하나도 없으면 `stayDate`를 빼고, `targets`는 모두 0, `rows`는 빈 목록입니다.
+- `targets`는 `DIRECT`, `PARTNER`, `OTA_A`, `OTA_B`, `ALERT`(운영 알림) 순서로 늘 다섯 개이고, 그 날짜의 모든 행을 상태별로 셉니다. 운영 알림은 그 날짜에 묵는 `GN-DLX-DBL` 예약의 초과 알림입니다.
+- `rows`는 그 날짜의 행을 최신순(id 내림차순)으로 최대 20건 보여 줍니다. `channelCode`, `version`, `available`은 재고 스냅샷에만 있고 알림에는 없습니다. `nextRetryAt`과 `deliveredAt`은 값이 있을 때만 있습니다.
+- `attemptCount`는 실패한 전송 횟수입니다. 재시도가 성공해도 늘지 않습니다. `SUPERSEDED`는 같은 채널에 더 새 버전이 있어 보내지 않고 끝낸 행입니다.
+- 집계와 행 목록은 잠금 없는 한 문장으로 읽어, 같은 순간의 상태입니다.
 
 예약 API 호출 자체가 실패하면(연결 5초, 응답 30초 제한) 콘솔은 결과를 만들지 않고 500(Spring 기본 오류 응답)으로 끝납니다. 한꺼번에 보낸 요청 중 이미 앱에 도착한 것은 예약 API가 처리한 그대로 남고, 콘솔은 그 결과를 보여 주지 않습니다. 실행 잠금은 풀리므로 다음 버튼은 바로 누를 수 있습니다. 콘솔은 같은 앱에 보내므로 앱이 떠 있는 동안에는 이 경우가 생기지 않는다고 보고 따로 안내하지 않습니다.
 

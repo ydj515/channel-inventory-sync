@@ -3,6 +3,7 @@ package com.channelsync.reservation.application.demo.port.out
 import com.channelsync.reservation.application.demo.result.ApiReply
 import com.channelsync.reservation.application.demo.result.DemoInventory
 import com.channelsync.reservation.application.demo.result.DemoReservation
+import com.channelsync.reservation.application.demo.result.OutboxRows
 import com.channelsync.reservation.application.demo.result.ReservationFacts
 import java.time.LocalDate
 
@@ -67,4 +68,14 @@ interface ChannelFaultPort {
     )
 
     fun failingChannels(): Set<String>
+}
+
+/** The outbox rows of the night the console changed last, for the outbox panel. Read only. */
+interface DemoOutboxPort {
+    /**
+     * Every row of the night of the newest inventory snapshot of [roomTypeCode], newest first: the snapshots
+     * of that night and the ops alerts of reservations that stay on it. One statement, so that the counts
+     * and the rows are of the same moment.
+     */
+    fun rowsOfLatestNight(roomTypeCode: String): OutboxRows
 }

@@ -30,6 +30,8 @@ class DemoConsoleOffIntegrationTest(
         assertEquals(404, api.post("demo/scenarios/notify-oversell").status, "scenario button")
         assertEquals(404, api.post("demo/api/seed").status, "seed")
         assertEquals(404, api.post("demo/api/channels/OTA_B/fault?enabled=true").status, "fault switch")
+        assertEquals(404, api.get("demo/api/outbox").status, "outbox")
+        assertEquals(404, api.get("demo/outbox").status, "outbox panel")
 
         val demoBeans =
             context.beanDefinitionNames.filter { name ->

@@ -80,11 +80,23 @@
     .caption { min-height: 2.6em; margin-top: 8px; color: var(--ink); }
     .caption strong { font-weight: 700; }
 
-    .delivery { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--line); color: var(--muted); }
-    .chip { border: 1px solid var(--line); border-radius: 999px; padding: 1px 9px; background: var(--surface); color: var(--muted); transition: all 0.25s; }
-    .chip.sent { border-color: var(--ok); color: var(--ok); }
-    .chip.failed { border-color: var(--oversold); color: var(--oversold); }
-    .chip.alert { border-color: var(--oversold); color: #fff; background: var(--oversold); }
+    .outbox-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+    .outbox-head .when { color: var(--muted); }
+    .outbox > p { color: var(--muted); margin: 4px 0 0; }
+    .outbox table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 11.5px; }
+    .outbox th { text-align: left; font-weight: 600; color: var(--muted); padding: 4px 6px; border-bottom: 1px solid var(--line); }
+    .outbox td { padding: 4px 6px; border-bottom: 1px solid var(--panel); white-space: nowrap; }
+    .outbox .counts td.num, .outbox .counts th.num { text-align: right; }
+    .outbox .counts td.zero { color: var(--faint); }
+    .outbox .counts tr.failing td { background: #fbeceb; }
+    .outbox .counts td.failed:not(.zero) { color: var(--oversold); font-weight: 700; }
+    .outbox .status { font-weight: 600; }
+    .outbox .status.delivered { color: var(--ok); }
+    .outbox .status.failed { color: var(--oversold); }
+    .outbox .status.pending { color: var(--refused); }
+    .outbox .status.superseded { color: var(--faint); font-weight: 400; }
+    .outbox tr.failed td { background: #fbeceb; }
+    .outbox td.muted { color: var(--muted); }
 
     .log { width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 11.5px; }
     .log th { text-align: left; font-weight: 600; color: var(--muted); padding: 4px 6px; border-bottom: 1px solid var(--line); }
@@ -119,7 +131,7 @@
     }
     @media (max-width: 1300px) and (min-width: 1101px), (max-width: 720px) { .scenarios { grid-template-columns: 1fr 1fr; } }
     @media (max-width: 480px) { .scenarios { grid-template-columns: 1fr; } }
-    @media (prefers-reduced-motion: reduce) { .token, .chip, .inventory rect { transition: none; } }
+    @media (prefers-reduced-motion: reduce) { .token, .inventory rect { transition: none; } }
   </style>
 </head>
 <body>
@@ -189,15 +201,6 @@
       <p class="caption" id="flow-caption" aria-live="polite"
          th:text="${view == null} ? '시나리오를 실행하면 요청마다 어디를 거쳐 어떻게 끝났는지 이 그림에서 차례로 보여 줍니다.' : ''"></p>
 
-      <div class="delivery" th:if="${view != null and view.run.executed}">
-        <span>채널 전송:</span>
-        <span class="chip" data-channel="DIRECT">DIRECT</span>
-        <span class="chip" data-channel="PARTNER">PARTNER</span>
-        <span class="chip" data-channel="OTA_A">OTA_A</span>
-        <span class="chip" data-channel="OTA_B">OTA_B</span>
-        <span class="chip" id="flow-alerts">운영 알림</span>
-      </div>
-
       <th:block th:if="${view != null}">
         <p class="notice" th:if="${!view.run.executed}" th:text="${view.run.message}">안내</p>
         <th:block th:if="${view.run.executed}">
@@ -244,6 +247,45 @@
           <span th:text="${fault.channelCode} + (${fault.failing} ? ' 장애 중' : ' 정상')">OTA_B 정상</span>
         </button>
       </div>
+    </section>
+
+    <section th:fragment="outbox" id="outbox" class="outbox" aria-label="Outbox 전달 현황"
+             hx-get="/demo/outbox" hx-trigger="every 2s, refresh" hx-swap="outerHTML">
+      <div class="outbox-head">
+        <h2>Outbox 전달 현황</h2>
+        <span class="when" th:if="${outbox.stayDate != null}" th:text="${outbox.stayDate} + ' 숙박, 디럭스 더블'">숙박일</span>
+      </div>
+      <p>재고를 바꾼 트랜잭션이 채널마다 보낼 스냅샷을 Outbox에 함께 기록하고, 발행기가 1초마다 꺼내 보냅니다. 장애 중인 채널의 행은 재시도 대기로 남았다가 장애를 끄면 다음 재시도 때 전달됩니다. 같은 채널에 더 새 버전이 있으면 이전 버전은 보내지 않고 대체됨으로 끝납니다.</p>
+      <p th:if="${outbox.stayDate == null}">아직 기록된 스냅샷이 없습니다. 재고를 바꾸는 시나리오를 실행하면 여기에 나타납니다.</p>
+      <th:block th:if="${outbox.stayDate != null}">
+        <table class="counts">
+          <thead><tr><th>대상</th><th class="num">대기</th><th class="num">재시도 대기</th><th class="num">전달됨</th><th class="num">대체됨</th></tr></thead>
+          <tbody>
+            <tr th:each="t : ${outbox.targets}" th:attr="data-target=${t.target}" th:classappend="${t.failed > 0} ? 'failing'">
+              <td th:text="${t.label}">OTA_B</td>
+              <td data-status="PENDING" class="num" th:classappend="${t.pending == 0} ? 'zero'" th:text="${t.pending}">0</td>
+              <td data-status="FAILED" class="num failed" th:classappend="${t.failed == 0} ? 'zero'" th:text="${t.failed}">0</td>
+              <td data-status="DELIVERED" class="num" th:classappend="${t.delivered == 0} ? 'zero'" th:text="${t.delivered}">0</td>
+              <td data-status="SUPERSEDED" class="num" th:classappend="${t.superseded == 0} ? 'zero'" th:text="${t.superseded}">0</td>
+            </tr>
+          </tbody>
+        </table>
+        <table class="rows">
+          <thead><tr><th>#</th><th>종류</th><th>대상</th><th>내용</th><th>상태</th><th>실패 횟수</th><th>다음 재시도</th><th>전달 시각</th></tr></thead>
+          <tbody>
+            <tr th:each="row : ${outbox.rows}" th:classappend="${row.status}">
+              <td class="muted" th:text="${row.id}">1</td>
+              <td th:text="${row.kind}">재고 스냅샷</td>
+              <td th:text="${row.target}">OTA_B</td>
+              <td class="muted" th:text="${row.snapshot}">버전 5, 남은 방 0</td>
+              <td class="status" th:classappend="${row.status}" th:text="${row.statusLabel}">재시도 대기</td>
+              <td th:text="${row.attemptCount}">1</td>
+              <td th:text="${row.nextRetryAt}"></td>
+              <td class="muted" th:text="${row.deliveredAt}"></td>
+            </tr>
+          </tbody>
+        </table>
+      </th:block>
     </section>
 
     <p class="footnote">기존 데이터를 지우지 않기 위해, 새 날짜가 필요한 시나리오는 실행할 때마다 아직 쓰지 않은 날짜를 하나씩 사용합니다. 14일을 모두 쓰면 앱을 다시 시작하세요.</p>
@@ -354,7 +396,6 @@
       const layer = $('flow-tokens');
       if (!layer || !data) return;
       layer.replaceChildren();
-      document.querySelectorAll('.delivery .chip').forEach((chip) => { chip.classList.remove('sent', 'failed', 'alert'); });
       const requests = data.requests.map((r, i) => Object.assign({ number: i + 1 }, r));
       const before = data.before;
       const state = { remaining: before ? before.total - before.sold : 0 };
@@ -420,13 +461,10 @@
       }
       await wait(700); if (mine !== generation) return;
       const failing = data.failingChannels || [];
-      document.querySelectorAll('.delivery .chip[data-channel]').forEach((chip) => {
-        chip.classList.add(failing.includes(chip.dataset.channel) ? 'failed' : 'sent');
-      });
-      if (alerts > 0) $('flow-alerts').classList.add('alert');
       let text = '재고가 ' + changes + '번 바뀌어, 같은 트랜잭션에서 채널 4곳에 보낼 스냅샷 ' + (changes * 4) + '건을 Outbox에 기록했습니다. 발행기가 1초마다 꺼내 전송합니다.';
       if (alerts > 0) text += ' 초과 감지 ' + alerts + '건은 운영 알림으로 전송됩니다.';
       if (failing.length > 0) text += ' ' + failing.join(', ') + '는 장애 중이라 전송에 실패하고 재시도를 기다립니다.';
+      text += ' 실제 전달 상태는 아래 Outbox 전달 현황에서 볼 수 있습니다.';
       caption(text);
     }
 
@@ -438,7 +476,12 @@
     window.demoFlow = { replay: () => play(current()) };
 
     document.addEventListener('htmx:afterSwap', (event) => {
-      if (event.detail.target.id !== 'result') return;
+      const swapped = event.detail.target.id;
+      if (swapped === 'result' || swapped === 'faults') {
+        const outbox = $('outbox');
+        if (outbox) htmx.trigger(outbox, 'refresh');
+      }
+      if (swapped !== 'result') return;
       const ops = $('ops');
       if (ops) ops.contentWindow.location.reload();
       const result = $('result');

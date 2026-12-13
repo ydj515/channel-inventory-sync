@@ -3,11 +3,14 @@ package com.channelsync.reservation.presentation.demo
 import com.channelsync.reservation.application.demo.DEMO_ENABLED_PROPERTY
 import com.channelsync.reservation.application.demo.result.DemoScenario
 import com.channelsync.reservation.application.demo.service.DemoConsoleService
+import com.channelsync.reservation.application.demo.service.DemoOutboxService
 import com.channelsync.reservation.presentation.demo.response.ChannelFaultResponse
+import com.channelsync.reservation.presentation.demo.response.OutboxResponse
 import com.channelsync.reservation.presentation.demo.response.ScenarioRunResponse
 import com.channelsync.reservation.presentation.demo.response.SeedResponse
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
 import org.springframework.http.HttpStatus
+import org.springframework.web.bind.annotation.GetMapping
 import org.springframework.web.bind.annotation.PathVariable
 import org.springframework.web.bind.annotation.PostMapping
 import org.springframework.web.bind.annotation.RequestMapping
@@ -21,7 +24,11 @@ import org.springframework.web.server.ResponseStatusException
 @ConditionalOnProperty(name = [DEMO_ENABLED_PROPERTY], havingValue = "true")
 class DemoApiController(
     private val console: DemoConsoleService,
+    private val outbox: DemoOutboxService,
 ) {
+    @GetMapping("/outbox")
+    fun outbox(): OutboxResponse = OutboxResponse.of(outbox.board())
+
     @PostMapping("/seed")
     fun seed(): SeedResponse = SeedResponse.of(console.seed())
 

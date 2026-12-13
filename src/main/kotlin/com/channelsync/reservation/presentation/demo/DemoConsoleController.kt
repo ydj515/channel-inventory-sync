@@ -3,6 +3,8 @@ package com.channelsync.reservation.presentation.demo
 import com.channelsync.reservation.application.demo.DEMO_ENABLED_PROPERTY
 import com.channelsync.reservation.application.demo.result.DemoScenario
 import com.channelsync.reservation.application.demo.service.DemoConsoleService
+import com.channelsync.reservation.application.demo.service.DemoOutboxService
+import org.springframework.beans.factory.annotation.Value
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
 import org.springframework.stereotype.Controller
 import org.springframework.ui.Model
@@ -11,6 +13,7 @@ import org.springframework.web.bind.annotation.PathVariable
 import org.springframework.web.bind.annotation.PostMapping
 import org.springframework.web.bind.annotation.RequestMapping
 import org.springframework.web.bind.annotation.RequestParam
+import java.time.ZoneId
 
 /** One button of the console: what it does, what that proves, and the scenarios of docs/scenarios.md it shows. */
 data class ScenarioCard(
@@ -68,12 +71,24 @@ private val TITLES: Map<String, String> = CARDS.associate { it.slug to it.title 
 @ConditionalOnProperty(name = [DEMO_ENABLED_PROPERTY], havingValue = "true")
 class DemoConsoleController(
     private val console: DemoConsoleService,
+    private val outbox: DemoOutboxService,
+    @Value("\${reservation.ops.time-zone:Asia/Seoul}") timeZone: String,
 ) {
+    private val zone: ZoneId = ZoneId.of(timeZone)
+
     @GetMapping
     fun page(model: Model): String {
         model.addAttribute("cards", CARDS)
         model.addAttribute("faults", console.faults())
+        model.addAttribute("outbox", outboxView(outbox.board(), zone))
         return "demo/index"
+    }
+
+    /** The outbox panel, which the page reads again every 2 seconds and after each run or switch. */
+    @GetMapping("/outbox")
+    fun outbox(model: Model): String {
+        model.addAttribute("outbox", outboxView(outbox.board(), zone))
+        return "demo/index :: outbox"
     }
 
     @PostMapping("/scenarios/{scenario}")
