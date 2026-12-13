@@ -34,6 +34,24 @@ class InventoryJdbcAdapter(
             .optional()
             .orElse(null)
 
+    override fun deduct(
+        roomTypeId: Long,
+        stayDate: LocalDate,
+    ): InventoryChange? =
+        jdbcClient
+            .sql(
+                """
+                UPDATE room_inventory
+                   SET sold = sold + 1, version = version + 1
+                 WHERE room_type_id = :roomTypeId AND stay_date = :stayDate
+                RETURNING total - sold AS available, version
+                """.trimIndent(),
+            ).param("roomTypeId", roomTypeId)
+            .param("stayDate", stayDate)
+            .query { rs, _ -> InventoryChange(stayDate, rs.getInt("available"), rs.getLong("version")) }
+            .optional()
+            .orElse(null)
+
     override fun isOpen(
         roomTypeId: Long,
         stayDate: LocalDate,

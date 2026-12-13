@@ -112,6 +112,30 @@ class ReservationJdbcAdapter(
         }
     }
 
+    override fun recordNotDeducted(
+        reservationId: Long,
+        stayDates: List<LocalDate>,
+    ) {
+        stayDates.forEach { stayDate ->
+            jdbcClient
+                .sql(
+                    """
+                    INSERT INTO reservation_stay_date (reservation_id, stay_date, deducted, inventory_version)
+                    VALUES (:reservationId, :stayDate, FALSE, NULL)
+                    """.trimIndent(),
+                ).param("reservationId", reservationId)
+                .param("stayDate", stayDate)
+                .update()
+        }
+    }
+
+    override fun markOverbooked(reservationId: Long) {
+        jdbcClient
+            .sql("UPDATE reservation SET overbooked = TRUE, detected_at = clock_timestamp() WHERE id = :id")
+            .param("id", reservationId)
+            .update()
+    }
+
     override fun deductedDates(reservationId: Long): List<LocalDate> =
         jdbcClient
             .sql(

@@ -2,6 +2,7 @@ package com.channelsync.reservation.support
 
 import com.channelsync.reservation.application.reservation.port.out.InventoryPort
 import com.channelsync.reservation.application.reservation.port.out.OutboxPort
+import com.channelsync.reservation.domain.reservation.model.DetectedDate
 import com.channelsync.reservation.domain.reservation.model.InventoryChange
 import org.springframework.beans.factory.ObjectProvider
 import org.springframework.beans.factory.config.BeanPostProcessor
@@ -137,6 +138,14 @@ private class InjectingInventoryPort(
         return delegate.deductIfAvailable(roomTypeId, stayDate)
     }
 
+    override fun deduct(
+        roomTypeId: Long,
+        stayDate: LocalDate,
+    ): InventoryChange? {
+        injector.getObject().beforeInventoryUpdate(stayDate)
+        return delegate.deduct(roomTypeId, stayDate)
+    }
+
     override fun isOpen(
         roomTypeId: Long,
         stayDate: LocalDate,
@@ -162,4 +171,9 @@ private class InjectingOutboxPort(
         delegate.recordSnapshots(roomTypeId, changes)
         injector.getObject().afterSnapshotsWritten()
     }
+
+    override fun recordOverbookingAlert(
+        reservationId: Long,
+        dates: List<DetectedDate>,
+    ) = delegate.recordOverbookingAlert(reservationId, dates)
 }
