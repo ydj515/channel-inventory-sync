@@ -30,7 +30,9 @@ class OpsQueryController(
         @RequestParam(required = false) from: String?,
         @RequestParam(required = false) to: String?,
     ): InventoryResponse {
-        val view = opsQueryService.inventory(roomTypeCode, isoDate("from", from), isoDate("to", to))
+        // An empty value, as in `?roomTypeCode=&from=...`, asks for every room type, like no value.
+        val roomType = roomTypeCode?.takeUnless { it.isEmpty() }
+        val view = opsQueryService.inventory(roomType, isoDate("from", from), isoDate("to", to))
         return InventoryResponse.of(view)
     }
 

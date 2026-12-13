@@ -181,38 +181,35 @@ class OpsQueryJdbcAdapter(
             }
     }
 
-    override fun metrics(): OpsMetrics {
-        val detection =
-            jdbcClient
-                .sql(
-                    """
-                    SELECT count(*) AS samples, 0 AS pending, $PERCENTILES
-                      FROM (SELECT extract(EPOCH FROM detected_at - received_at) * 1000 AS ms
-                              FROM reservation WHERE overbooked) AS sample
-                    """.trimIndent(),
-                ).query { rs, _ -> rs.toDelayStats() }
-                .single()
-        val blocking =
-            jdbcClient
-                .sql(
-                    """
-                    WITH o AS ($OVERSOLD_DATES),
-                    sample AS (
-                        SELECT o.reservation_id, o.stay_date,
-                               CASE WHEN count(z.delivered_at) = count(*)
-                                    THEN extract(EPOCH FROM max(z.delivered_at) - o.detected_at) * 1000 END AS ms
-                          FROM o
-                         CROSS JOIN channel c
-                          LEFT JOIN LATERAL ($BLOCKED_AT) AS z ON TRUE
-                         GROUP BY o.reservation_id, o.stay_date, o.detected_at
-                    )
-                    SELECT count(*) AS samples, count(*) - count(ms) AS pending, $PERCENTILES
-                      FROM sample
-                    """.trimIndent(),
-                ).query { rs, _ -> rs.toDelayStats() }
-                .single()
-        return OpsMetrics(detection, blocking)
-    }
+    /**
+     * Both statistics come from one statement, so from one snapshot: a detection and its alert row
+     * commit together, and two statements could show one without the other.
+     */
+    override fun metrics(): OpsMetrics =
+        jdbcClient
+            .sql(
+                """
+                WITH o AS ($OVERSOLD_DATES),
+                detection_sample AS (
+                    SELECT extract(EPOCH FROM detected_at - received_at) * 1000 AS ms
+                      FROM reservation WHERE overbooked
+                ),
+                blocking_sample AS (
+                    SELECT CASE WHEN count(z.delivered_at) = count(*)
+                                THEN extract(EPOCH FROM max(z.delivered_at) - o.detected_at) * 1000 END AS ms
+                      FROM o
+                     CROSS JOIN channel c
+                      LEFT JOIN LATERAL ($BLOCKED_AT) AS z ON TRUE
+                     GROUP BY o.reservation_id, o.stay_date, o.detected_at
+                ),
+                detection AS (SELECT count(*) AS samples, 0 AS pending, $PERCENTILES FROM detection_sample),
+                blocking AS (SELECT count(*) AS samples, count(*) - count(ms) AS pending, $PERCENTILES FROM blocking_sample)
+                SELECT d.samples AS d_samples, d.pending AS d_pending, d.p50 AS d_p50, d.p95 AS d_p95, d.max AS d_max,
+                       b.samples AS b_samples, b.pending AS b_pending, b.p50 AS b_p50, b.p95 AS b_p95, b.max AS b_max
+                  FROM detection d CROSS JOIN blocking b
+                """.trimIndent(),
+            ).query { rs, _ -> OpsMetrics(rs.toDelayStats("d_"), rs.toDelayStats("b_")) }
+            .single()
 
     private data class DateRow(
         val reservationId: Long,
@@ -238,13 +235,13 @@ class OpsQueryJdbcAdapter(
             deliveredAt = instant("delivered_at"),
         )
 
-    private fun ResultSet.toDelayStats(): DelayStats =
+    private fun ResultSet.toDelayStats(prefix: String): DelayStats =
         DelayStats(
-            samples = getInt("samples"),
-            pending = getInt("pending"),
-            p50Ms = getObject("p50", BigDecimal::class.java)?.toDouble(),
-            p95Ms = getObject("p95", BigDecimal::class.java)?.toDouble(),
-            maxMs = getObject("max", BigDecimal::class.java)?.toDouble(),
+            samples = getInt("${prefix}samples"),
+            pending = getInt("${prefix}pending"),
+            p50Ms = getObject("${prefix}p50", BigDecimal::class.java)?.toDouble(),
+            p95Ms = getObject("${prefix}p95", BigDecimal::class.java)?.toDouble(),
+            maxMs = getObject("${prefix}max", BigDecimal::class.java)?.toDouble(),
         )
 
     private fun ResultSet.instant(column: String): Instant? = getObject(column, OffsetDateTime::class.java)?.toInstant()

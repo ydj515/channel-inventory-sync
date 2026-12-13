@@ -8,15 +8,16 @@
 -- The notices of the demo book GN-DLX-DBL for tomorrow, so the upper types give one candidate with
 -- rooms (GN-JNR-STE) and one without (GN-PRS-STE).
 
--- The delivery ids go on from the last run: a publisher batch still in flight from an earlier run must
--- not mark a new row of the same id delivered. The other ids start again at 1.
-SELECT nextval(pg_get_serial_sequence('outbox_delivery', 'id')) AS next_delivery_id \gset
+-- One transaction: a request that arrives meanwhile waits on the lock of TRUNCATE and then sees the
+-- whole start state, never a half-seeded one (e.g. channels without inventory, which would confirm a
+-- notice as not open). A failure rolls back to the data before the reset (ON_ERROR_STOP).
+BEGIN;
 
+-- Every id goes on from where it was (CONTINUE IDENTITY): a publisher batch still in flight must not
+-- mark a new outbox row of a reused id delivered. The seed below refers to rows by code, not by id.
 TRUNCATE TABLE outbox_delivery, reservation_stay_date, reservation, room_inventory,
                channel, room_type, property
-RESTART IDENTITY;
-
-SELECT setval(pg_get_serial_sequence('outbox_delivery', 'id'), :next_delivery_id, false) AS next_delivery_id;
+CONTINUE IDENTITY;
 
 -- The same reference data as the integration tests (DatabaseFixture.reset) and the load test.
 INSERT INTO property (code, name) VALUES ('GN', 'Gangnam');
@@ -42,6 +43,8 @@ SELECT rt.id, d::date, t.total
   JOIN (VALUES ('GN-STD-DBL', 10), ('GN-DLX-DBL', 2), ('GN-JNR-STE', 3), ('GN-PRS-STE', 0)) AS t (code, total)
     ON t.code = rt.code
  CROSS JOIN generate_series(:'today'::date, :'today'::date + 13, INTERVAL '1 day') AS d;
+
+COMMIT;
 
 SELECT (SELECT count(*) FROM room_inventory) AS inventory_rows,
        (SELECT count(*) FROM reservation)    AS reservation_rows,

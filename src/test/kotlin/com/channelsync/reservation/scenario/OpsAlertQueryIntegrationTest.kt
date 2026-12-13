@@ -24,14 +24,17 @@ import com.channelsync.reservation.support.OTA_B
 import com.channelsync.reservation.support.PARTNER
 import com.channelsync.reservation.support.PRESIDENTIAL_SUITE
 import com.channelsync.reservation.support.ReservationApi
+import com.channelsync.reservation.support.RowLock
 import com.channelsync.reservation.support.STANDARD_DOUBLE
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.beans.factory.annotation.Value
+import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import javax.sql.DataSource
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
@@ -39,6 +42,9 @@ private val NIGHT: LocalDate = LocalDate.of(2027, 12, 1)
 private val CHECK_OUT: LocalDate = NIGHT.plusDays(1)
 
 private const val ROOMS = 2
+
+// Far below the statement timeout: a read that waited for a lock would take that long.
+private val NO_WAIT: Duration = Duration.ofSeconds(5)
 private const val NOTICES = 5
 
 // How far the last notice is over: every notice after the rooms ran out takes one more.
@@ -59,7 +65,11 @@ private val CHANNELS = listOf(DIRECT, OTA_A, OTA_B, PARTNER)
  * The situation is the one of "통보형 초과 감지와 알림": 2 rooms left and 5 notices, so the last 3 notices
  * are oversold by 1, 2 and 3 rooms. The notices are sent one after another, so the order of detection
  * is known.
+ *
+ * The constructor takes one more collaborator than detekt allows; grouping them would only hide what
+ * the test uses.
  */
+@Suppress("LongParameterList")
 @IntegrationTest
 class OpsAlertQueryIntegrationTest(
     @Autowired private val fixture: DatabaseFixture,
@@ -67,6 +77,7 @@ class OpsAlertQueryIntegrationTest(
     @Autowired private val publisher: OutboxPublisher,
     @Autowired private val channels: FakeChannelReceiver,
     @Autowired private val operators: FakeOpsAlertReceiver,
+    @Autowired private val dataSource: DataSource,
     @Value("\${local.server.port}") port: Int,
 ) {
     private val api = ReservationApi(port)
@@ -204,6 +215,30 @@ class OpsAlertQueryIntegrationTest(
                 .get("rawBody")
                 .stringValue()
         assertTrue("+2 초과" in page, "the grid shows the date 2 rooms over: $page")
+    }
+
+    /**
+     * The screen and the query APIs read without locks (rule 11). A transaction holds the ledger rows of
+     * the booked type and of the candidate type, as a deduction in progress would: the screen, its alert
+     * fragment, the inventory query, the metrics and the alert query (with its candidate lookup) all
+     * answer at once instead of waiting for the lock or the statement timeout.
+     */
+    @Test
+    fun `화면에서 알림 3건 확인 (재고 행이 잠겨 있어도 화면과 조회는 기다리지 않음)`() {
+        sendNotices()
+        val locks =
+            listOf(DELUXE_DOUBLE, JUNIOR_SUITE).map { RowLock.onInventory(dataSource, fixture.roomTypeId(it), NIGHT) }
+        try {
+            val started = System.nanoTime()
+            listOf("ops", "ops/alerts", "api/v1/inventory?from=$NIGHT&to=$NIGHT", "api/v1/ops/metrics").forEach {
+                assertEquals(200, api.get(it).status, it)
+            }
+            assertEquals(OVERSOLD, opsQuery.alerts().size)
+            val elapsed = Duration.ofNanos(System.nanoTime() - started)
+            assertTrue(elapsed < NO_WAIT, "reads took $elapsed while the rows were locked")
+        } finally {
+            locks.forEach { it.close() }
+        }
     }
 
     private fun sendNotices() {

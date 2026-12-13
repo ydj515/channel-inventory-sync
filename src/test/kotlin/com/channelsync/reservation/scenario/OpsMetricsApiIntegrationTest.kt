@@ -1,5 +1,8 @@
 package com.channelsync.reservation.scenario
 
+import com.channelsync.reservation.application.ops.result.ChannelSync
+import com.channelsync.reservation.application.ops.result.SyncState
+import com.channelsync.reservation.application.ops.service.OpsQueryService
 import com.channelsync.reservation.application.outbox.service.OutboxPublisher
 import com.channelsync.reservation.support.CreateRequest
 import com.channelsync.reservation.support.DELUXE_DOUBLE
@@ -31,6 +34,12 @@ private const val NOTICES = 5
 
 private val T0: Instant = Instant.parse("2028-01-31T00:00:00Z")
 
+// 260.26 ms after T0, in microseconds as PostgreSQL keeps them.
+private const val N0005_DETECTED_NANOS = 260_260_000L
+
+// Every channel, in code order as the alert lists them.
+private val CHANNEL_CODES = listOf(DIRECT, OTA_A, OTA_B, PARTNER)
+
 /** The version every channel ends at: one per notice, the last one with no room left. */
 private const val LAST_VERSION = NOTICES.toLong()
 
@@ -54,6 +63,7 @@ class OpsMetricsApiIntegrationTest(
     @Autowired private val publisher: OutboxPublisher,
     @Autowired private val channels: FakeChannelReceiver,
     @Autowired private val operators: FakeOpsAlertReceiver,
+    @Autowired private val opsQuery: OpsQueryService,
     @Value("\${local.server.port}") port: Int,
 ) {
     private val api = ReservationApi(port)
@@ -72,9 +82,11 @@ class OpsMetricsApiIntegrationTest(
     }
 
     /**
-     * Detection delays 10, 30 and 60 ms. Every channel gets the snapshot of version 5 (no room left) and
-     * the lower versions are superseded, so version 5 ends all 3 samples, at the latest channel: 1500 ms
-     * after T0. Blocking delays are 1490, 1370 and 1240 ms.
+     * Detection delays 10, 30 and 60.26 ms: p95 is 30 + 0.9 x 30.26 = 57.234 and shows as 57.2, the
+     * maximum as 60.3, so a value that is not rounded to one decimal, or rounded to an integer, fails.
+     * Every channel gets the snapshot of version 5 (no room left) and the lower versions are superseded,
+     * so version 5 ends all 3 samples, at the latest channel: 1500 ms after T0. Blocking delays are 1490,
+     * 1370 and 1239.74 ms.
      */
     @Test
     fun `지표 조회 API (감지 지연과 차단 지연의 표본 수, p50, p95, 최대값을 돌려줌)`() {
@@ -86,7 +98,7 @@ class OpsMetricsApiIntegrationTest(
 
         assertOk(
             metrics(
-                detection = stats(samples = 3, pending = 0, p50 = 30.0, p95 = 57.0, max = 60.0),
+                detection = stats(samples = 3, pending = 0, p50 = 30.0, p95 = 57.2, max = 60.3),
                 blocking = stats(samples = 3, pending = 0, p50 = 1370.0, p95 = 1478.0, max = 1490.0),
             ),
             api.get(METRICS),
@@ -100,7 +112,7 @@ class OpsMetricsApiIntegrationTest(
 
         assertOk(
             metrics(
-                detection = stats(samples = 3, pending = 0, p50 = 30.0, p95 = 57.0, max = 60.0),
+                detection = stats(samples = 3, pending = 0, p50 = 30.0, p95 = 57.2, max = 60.3),
                 blocking = stats(samples = 3, pending = 3),
             ),
             api.get(METRICS),
@@ -121,14 +133,138 @@ class OpsMetricsApiIntegrationTest(
         )
     }
 
-    private fun detectThree() {
-        (1..NOTICES).forEach {
-            val request = CreateRequest("N-${it.toString().padStart(4, '0')}", DELUXE_DOUBLE, NIGHT, CHECK_OUT)
-            assertOk(confirmedBody(OTA_A, request), api.create(OTA_A, request))
+    /**
+     * The last room is sold at version 2 and every channel receives that snapshot (no room left) before
+     * N-0003 oversells the night at version 3. Version 2 is older than the oversale, so it does not end
+     * the sample: until version 3 is delivered the sample is pending and every channel shows pending.
+     *
+     * N-0004 then oversells at version 4 and every channel receives it too. N-0003 stays blocked at the
+     * first delivery that closed the night (version 3), not at the later one. Delays: N-0003 is detected
+     * at 100 ms and blocked at 530 ms (430), N-0004 at 700 and 930 ms (230).
+     */
+    @Test
+    fun `지표 조회 API (초과 전 버전의 잔여 0 전달은 차단으로 세지 않고 처음 차단한 전달에서 끝남)`() {
+        val requests = (1..4).map { CreateRequest(key(it), DELUXE_DOUBLE, NIGHT, CHECK_OUT) }
+        requests.take(ROOMS).forEach { send(it) }
+        publisher.publishDue(fixture.databaseNow())
+        setDeliveredAt(version = 2, CHANNEL_CODES.associateWith { 0L })
+        send(requests[2])
+        fixture.setDetectionTimes(OTA_A, "N-0003", receivedAt = T0.plusMillis(50), detectedAt = T0.plusMillis(100))
+
+        assertEquals(stats(samples = 1, pending = 1), api.get(METRICS).body.get("blockingDelay"))
+        assertEquals(pendingChannels(), syncOf("N-0003"))
+
+        publisher.publishDue(fixture.databaseNow())
+        val v3 = CHANNEL_CODES.zip(listOf(500L, 510L, 520L, 530L)).toMap()
+        setDeliveredAt(version = 3, v3)
+        send(requests[3])
+        fixture.setDetectionTimes(OTA_A, "N-0004", receivedAt = T0.plusMillis(650), detectedAt = T0.plusMillis(700))
+        publisher.publishDue(fixture.databaseNow())
+        val v4 = CHANNEL_CODES.zip(listOf(900L, 910L, 920L, 930L)).toMap()
+        setDeliveredAt(version = 4, v4)
+
+        assertEquals(blockedChannels(v3), syncOf("N-0003"))
+        assertEquals(blockedChannels(v4), syncOf("N-0004"))
+        assertOk(
+            metrics(
+                detection = stats(samples = 2, pending = 0, p50 = 50.0, p95 = 50.0, max = 50.0),
+                blocking = stats(samples = 2, pending = 0, p50 = 330.0, p95 = 420.0, max = 430.0),
+            ),
+            api.get(METRICS),
+        )
+    }
+
+    /**
+     * N-0003 oversells the night at version 3; then N-0001 and N-0002 are cancelled (version 4 with no
+     * room left, version 5 with one room). The publisher supersedes versions 3 and 4, so every channel
+     * only receives version 5, which has a room: no snapshot closed the night, and the sample stays
+     * pending (docs/api-contract.md, "지표 조회": the oversale was resolved by the cancels, which the
+     * metric does not tell apart).
+     */
+    @Test
+    fun `지표 조회 API (초과 뒤 잔여가 생긴 버전만 전달되면 그 표본은 대기로 남음)`() {
+        (1..3).forEach { send(CreateRequest(key(it), DELUXE_DOUBLE, NIGHT, CHECK_OUT)) }
+        listOf("N-0001", "N-0002").forEach { assertEquals(200, api.cancel(OTA_A, it).status) }
+
+        publisher.publishDue(fixture.databaseNow())
+
+        val delivered = fixture.deliveries().filter { it.eventType == "INVENTORY_SNAPSHOT" && it.status == "DELIVERED" }
+        assertEquals(setOf(LAST_VERSION to 1), delivered.map { it.version to it.available }.toSet(), "$delivered")
+        assertEquals(stats(samples = 1, pending = 1), api.get(METRICS).body.get("blockingDelay"))
+        assertEquals(pendingChannels(), syncOf("N-0003"))
+    }
+
+    /**
+     * A two-night notice: the first night has no room and is oversold, the second is not open. The
+     * reservation is one detection sample; only the oversold night is a blocking sample, since the
+     * night that is not open has no ledger row to close.
+     */
+    @Test
+    fun `지표 조회 API (미개방 날짜는 차단 지연 표본이 아님)`() {
+        val first = NIGHT.plusDays(10)
+        fixture.openInventory(DELUXE_DOUBLE, first, total = 0)
+        send(CreateRequest("N-0101", DELUXE_DOUBLE, first, first.plusDays(2)))
+        fixture.setDetectionTimes(OTA_A, "N-0101", receivedAt = T0, detectedAt = T0.plusMillis(20))
+        publisher.publishDue(fixture.databaseNow())
+        CHANNEL_CODES.zip(listOf(100L, 200L, 300L, 400L)).forEach { (channel, ms) ->
+            fixture.setSnapshotDeliveredAt(channel, DELUXE_DOUBLE, first, 1, T0.plusMillis(ms))
         }
+
+        assertOk(
+            metrics(
+                detection = stats(samples = 1, pending = 0, p50 = 20.0, p95 = 20.0, max = 20.0),
+                blocking = stats(samples = 1, pending = 0, p50 = 380.0, p95 = 380.0, max = 380.0),
+            ),
+            api.get(METRICS),
+        )
+    }
+
+    /** Reading the metrics changes no reservation, stay date, ledger or outbox row (rule 11). */
+    @Test
+    fun `지표 조회 API (조회는 예약, 재고, Outbox를 바꾸지 않음)`() {
+        detectThree()
+        publisher.publishDue(fixture.databaseNow())
+        val before = fixture.contentDigest()
+
+        assertEquals(200, api.get(METRICS).status)
+
+        assertEquals(before, fixture.contentDigest())
+    }
+
+    private fun key(n: Int): String = "N-${n.toString().padStart(4, '0')}"
+
+    private fun send(request: CreateRequest) {
+        assertOk(confirmedBody(OTA_A, request), api.create(OTA_A, request))
+    }
+
+    private fun setDeliveredAt(
+        version: Long,
+        msAfterT0: Map<String, Long>,
+    ) {
+        msAfterT0.forEach { (channel, ms) ->
+            fixture.setSnapshotDeliveredAt(channel, DELUXE_DOUBLE, NIGHT, version, T0.plusMillis(ms))
+        }
+    }
+
+    private fun syncOf(channelReservationId: String): List<ChannelSync> =
+        opsQuery
+            .alerts()
+            .single { it.channelReservationId == channelReservationId }
+            .dates
+            .single()
+            .channels
+
+    private fun pendingChannels(): List<ChannelSync> = CHANNEL_CODES.map { ChannelSync(it, SyncState.PENDING, null) }
+
+    private fun blockedChannels(msAfterT0: Map<String, Long>): List<ChannelSync> =
+        CHANNEL_CODES.map { ChannelSync(it, SyncState.BLOCKED, T0.plusMillis(msAfterT0.getValue(it))) }
+
+    private fun detectThree() {
+        (1..NOTICES).forEach { send(CreateRequest(key(it), DELUXE_DOUBLE, NIGHT, CHECK_OUT)) }
         fixture.setDetectionTimes(OTA_A, "N-0003", receivedAt = T0, detectedAt = T0.plusMillis(10))
         fixture.setDetectionTimes(OTA_A, "N-0004", receivedAt = T0.plusMillis(100), detectedAt = T0.plusMillis(130))
-        fixture.setDetectionTimes(OTA_A, "N-0005", receivedAt = T0.plusMillis(200), detectedAt = T0.plusMillis(260))
+        val n0005Detected = T0.plusNanos(N0005_DETECTED_NANOS)
+        fixture.setDetectionTimes(OTA_A, "N-0005", receivedAt = T0.plusMillis(200), detectedAt = n0005Detected)
     }
 
     private fun metrics(

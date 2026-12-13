@@ -520,6 +520,18 @@ class DatabaseFixture(
         check(updated == 1) { "No delivered snapshot $targetChannel/$roomTypeCode/$stayDate/v$version" }
     }
 
+    /**
+     * A digest of every row of the tables a request can change: reservations, their stay dates, the
+     * ledger and the outbox. Equal digests before and after a call mean the call changed nothing.
+     */
+    fun contentDigest(): String =
+        listOf("reservation", "reservation_stay_date", "room_inventory", "outbox_delivery").joinToString(" ") { table ->
+            jdbcClient
+                .sql("SELECT coalesce(md5(string_agg(t::text, '|' ORDER BY t::text)), '-') FROM $table t")
+                .query(String::class.java)
+                .single()
+        }
+
     /** All outbox rows, snapshots and ops alerts alike. */
     fun outboxRowCount(): Int =
         jdbcClient

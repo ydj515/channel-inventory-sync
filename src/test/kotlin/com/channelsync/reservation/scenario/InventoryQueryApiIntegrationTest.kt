@@ -7,6 +7,7 @@ import com.channelsync.reservation.support.DatabaseFixture
 import com.channelsync.reservation.support.IntegrationTest
 import com.channelsync.reservation.support.JUNIOR_SUITE
 import com.channelsync.reservation.support.OTA_A
+import com.channelsync.reservation.support.PROPERTY_CODE
 import com.channelsync.reservation.support.ReservationApi
 import com.channelsync.reservation.support.STANDARD_DOUBLE
 import org.junit.jupiter.api.BeforeEach
@@ -26,6 +27,9 @@ private val DAY_3: LocalDate = DAY_1.plusDays(2)
 
 /** Longest range one query may ask for, both ends included (docs/api-contract.md, "재고 조회"). */
 private const val MAX_RANGE_DAYS = 31L
+
+// Grade 2 like Deluxe Double, with a code that sorts before it.
+private const val SAME_GRADE_TYPE = "GN-AAA-DBL"
 
 /**
  * "재고 조회 API" (task 06): `GET /api/v1/inventory` returns the opened ledger rows of a date range, so
@@ -118,14 +122,45 @@ class InventoryQueryApiIntegrationTest(
 
     /** Reading changes nothing: no version moves and no delivery row is written (rule 11). */
     @Test
-    fun `재고 조회 API (조회는 재고와 Outbox를 바꾸지 않음)`() {
-        val before = fixture.inventory(DELUXE_DOUBLE, DAY_1)
-        val rows = fixture.outboxRowCount()
+    fun `재고 조회 API (조회는 예약, 재고, Outbox를 바꾸지 않음)`() {
+        val before = fixture.contentDigest()
 
         assertEquals(200, api.get("api/v1/inventory?from=$DAY_1&to=$DAY_3").status)
 
-        assertEquals(before, fixture.inventory(DELUXE_DOUBLE, DAY_1))
-        assertEquals(rows, fixture.outboxRowCount())
+        assertEquals(before, fixture.contentDigest())
+    }
+
+    /**
+     * A second room type of grade 2 whose code sorts before Deluxe Double, open on day 2 only: within a
+     * grade the code comes before the date, so it is listed between Standard Double and both days of
+     * Deluxe Double. Sorting by date before code would put it after day 1 of Deluxe Double.
+     */
+    @Test
+    fun `재고 조회 API (같은 등급 안에서는 객실 타입 코드, 날짜 순)`() {
+        fixture.addRoomType(PROPERTY_CODE, SAME_GRADE_TYPE, grade = 2)
+        fixture.openInventory(SAME_GRADE_TYPE, DAY_2, total = 4)
+
+        assertOk(
+            body(
+                DAY_1,
+                DAY_2,
+                item(STANDARD_DOUBLE, "Standard Double", grade = 1, DAY_1, total = 3, sold = 0, version = 0),
+                item(SAME_GRADE_TYPE, SAME_GRADE_TYPE, grade = 2, DAY_2, total = 4, sold = 0, version = 0),
+                item(DELUXE_DOUBLE, "Deluxe Double", grade = 2, DAY_1, total = 2, sold = 3, version = 3),
+                item(DELUXE_DOUBLE, "Deluxe Double", grade = 2, DAY_2, total = 2, sold = 1, version = 1),
+            ),
+            api.get("api/v1/inventory?from=$DAY_1&to=$DAY_2"),
+        )
+    }
+
+    /** `roomTypeCode=` with no value, as the contract's notation reads, asks for every room type. */
+    @Test
+    fun `재고 조회 API (빈 객실 타입 값은 전체 조회)`() {
+        val all = api.get("api/v1/inventory?from=$DAY_1&to=$DAY_2")
+        val blank = api.get("api/v1/inventory?roomTypeCode=&from=$DAY_1&to=$DAY_2")
+
+        assertEquals(200, blank.status, "${blank.body}")
+        assertEquals(all.body, blank.body)
     }
 
     private fun body(

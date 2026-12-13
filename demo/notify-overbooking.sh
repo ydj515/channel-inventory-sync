@@ -38,20 +38,30 @@ psql_db -v today="$today" -f - < "$ROOT/demo/reset.sql"
 echo "== 5 notices at once for GN-DLX-DBL $night (2 rooms left)"
 responses="$(mktemp -d)"
 trap 'rm -rf "$responses"' EXIT
+pids=()
 for n in 1 2 3 4 5; do
   channel=OTA_A
   (( n % 2 == 0 )) && channel=OTA_B
   key="N-000$n"
-  curl -s -o "$responses/$n.json" -w "$channel $key %{http_code}\n" \
+  curl -sS -o "$responses/$n.json" -w '%{http_code}' --max-time 30 \
     -H 'Content-Type: application/json' \
     -d "{\"channelReservationId\":\"$key\",\"roomTypeCode\":\"GN-DLX-DBL\",\"checkIn\":\"$night\",\"checkOut\":\"$check_out\"}" \
-    "$BASE_URL/api/v1/channels/$channel/reservations" &
+    "$BASE_URL/api/v1/channels/$channel/reservations" > "$responses/$n.status" &
+  pids+=("$!")
 done
-wait
+# A notice is always received (channel type NOTIFY): every one must be a confirmed 200.
+failed=0
 for n in 1 2 3 4 5; do
-  cat "$responses/$n.json"
-  echo
+  wait "${pids[$((n - 1))]}" || { echo "notice $n: request failed" >&2; failed=1; continue; }
+  status="$(cat "$responses/$n.status")"
+  body="$(cat "$responses/$n.json")"
+  echo "$status $body"
+  if [[ "$status" != 200 || "$body" != *'"result":"CONFIRMED"'* ]]; then
+    echo "notice $n: expected 200 CONFIRMED" >&2
+    failed=1
+  fi
 done
+(( failed == 0 )) || exit 1
 
 echo "== waiting for the publisher"
 deadline=$((SECONDS + DRAIN_TIMEOUT_SECONDS))
@@ -66,6 +76,18 @@ while :; do
 done
 
 psql_db -c "SELECT channel, channel_reservation_id, status, overbooked FROM reservation ORDER BY id"
+
+# The situation of the scenario: 5 confirmed, 3 overbooked with one alert each, 5 rooms sold of 2.
+actual="$(psql_db -tA -F ' ' -c "
+  SELECT (SELECT count(*) FROM reservation WHERE status = 'CONFIRMED'),
+         (SELECT count(*) FROM reservation WHERE overbooked),
+         (SELECT count(*) FROM outbox_delivery WHERE event_type = 'OVERBOOKING_DETECTED'),
+         (SELECT i.sold FROM room_inventory i JOIN room_type rt ON rt.id = i.room_type_id
+           WHERE rt.code = 'GN-DLX-DBL' AND i.stay_date = '$night')")"
+if [[ "$actual" != "5 3 3 5" ]]; then
+  echo "expected confirmed overbooked alerts sold = 5 3 3 5, got $actual" >&2
+  exit 1
+fi
 echo "== metrics"
 curl -s "$BASE_URL/api/v1/ops/metrics"
 echo
