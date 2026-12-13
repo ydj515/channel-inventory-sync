@@ -1,7 +1,6 @@
 package com.channelsync.reservation.domain.outbox.model
 
 import java.time.Duration
-import java.time.Instant
 
 // 2^30 times any backoff of a second or more is far past any max backoff; a larger shift would overflow.
 private const val MAX_DOUBLING = 30
@@ -33,14 +32,11 @@ data class DeliveryRetryPolicy(
      */
     fun reachesLimit(failures: Int): Boolean = failures == maxAttempts
 
-    /** The retry time of a row that failed at [now] for the [failures]th time. Always after [now]. */
-    fun nextRetryAt(
-        failures: Int,
-        now: Instant,
-    ): Instant {
+    /** The wait after the [failures]th failure of a row, counted from the time it failed. */
+    fun retryDelay(failures: Int): Duration {
         require(failures >= 1) { "A retry follows a failure, got $failures failures" }
-        if (failures >= maxAttempts) return now.plus(exhaustedInterval)
+        if (failures >= maxAttempts) return exhaustedInterval
         val doubled = backoff.multipliedBy(1L shl (failures - 1).coerceAtMost(MAX_DOUBLING))
-        return now.plus(minOf(doubled, maxBackoff))
+        return minOf(doubled, maxBackoff)
     }
 }

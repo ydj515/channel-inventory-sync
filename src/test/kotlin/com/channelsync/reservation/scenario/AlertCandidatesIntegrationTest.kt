@@ -91,28 +91,25 @@ class AlertCandidatesIntegrationTest(
     }
 
     /**
-     * An alert row that does not read as an alert, as a hand-made row or a changed payload format could
-     * leave. It fails alone and is retried like a refused delivery; the rows after it are published.
+     * Not a case of the candidates: no-loss with an alert row that does not read as an alert, as a
+     * hand-made row or a changed payload format could leave. It fails alone and is retried like a refused
+     * delivery; the rows before and after it are published in the same poll.
      */
     @Test
-    fun `알림의 재배정 후보 (읽을 수 없는 알림 행은 실패로 남고 다른 행의 발행을 막지 않음)`() {
+    fun `동기화 무유실 (1) 발행 어댑터가 처음 N회 예외 (필드가 빠진 알림 행은 그 행만 실패하고 뒤의 행은 발행)`() {
         detectOverbooking()
         fixture.replaceAlertPayloads("{}")
-        val pollAt = fixture.databaseNow()
 
-        publisher.publishDue(pollAt)
+        assertUnreadableAlertFailsAlone()
+    }
 
-        val alertRow = fixture.deliveries().single { it.eventType == "OVERBOOKING_DETECTED" }
-        assertEquals("FAILED", alertRow.status, "$alertRow")
-        assertEquals(1, alertRow.attemptCount, "$alertRow")
-        assertTrue(alertRow.nextRetryAt?.isAfter(pollAt) == true, "$alertRow")
-        assertTrue(operators.taken.isEmpty())
-        val snapshots = fixture.deliveries().filter { it.eventType != "OVERBOOKING_DETECTED" }
-        snapshots.forEach { assertTrue(it.status in setOf("DELIVERED", "SUPERSEDED"), "published: $it") }
-        fixture.channelCodes().forEach { channel ->
-            val latest = snapshots.filter { it.targetChannel == channel }.maxOf { it.version ?: 0L }
-            assertEquals(latest, channels.holds(channel, DELUXE_DOUBLE, NIGHT)?.version, channel)
-        }
+    /** As above, with an alert that reads but names no detected date: it is not sent as an alert. */
+    @Test
+    fun `동기화 무유실 (1) 발행 어댑터가 처음 N회 예외 (감지 날짜가 빈 알림 행은 그 행만 실패하고 뒤의 행은 발행)`() {
+        detectOverbooking()
+        fixture.clearAlertDates()
+
+        assertUnreadableAlertFailsAlone()
     }
 
     /** At detection the upper types have rooms; by publishing time none is left, so the list is empty. */
@@ -134,6 +131,28 @@ class AlertCandidatesIntegrationTest(
         val alert = fixture.alerts().single()
         assertEquals(oversold.channelReservationId, alert.channelReservationId)
         assertTrue(!alert.payload.has("candidates"), "candidates are not written at detection: ${alert.payload}")
+    }
+
+    private fun assertUnreadableAlertFailsAlone() {
+        val later = fixture.insertSnapshotDelivery(OTA_A, DELUXE_DOUBLE, CHECK_OUT, available = 1, version = 1)
+        val pollAt = fixture.databaseNow()
+
+        publisher.publishDue(pollAt)
+
+        val rows = fixture.deliveries()
+        val alertRow = rows.single { it.eventType == "OVERBOOKING_DETECTED" }
+        assertEquals("FAILED", alertRow.status, "$alertRow")
+        assertEquals(1, alertRow.attemptCount, "$alertRow")
+        assertTrue(alertRow.nextRetryAt?.isAfter(pollAt) == true, "$alertRow")
+        assertTrue(operators.taken.isEmpty(), "${operators.taken}")
+        assertTrue(alertRow.id < later, "the later row comes after the alert")
+        assertEquals("DELIVERED", rows.single { it.id == later }.status, "the row after the alert is published")
+        val snapshots = rows.filter { it.eventType != "OVERBOOKING_DETECTED" && it.id != later }
+        snapshots.forEach { assertTrue(it.status in setOf("DELIVERED", "SUPERSEDED"), "published: $it") }
+        fixture.channelCodes().forEach { channel ->
+            val latest = snapshots.filter { it.targetChannel == channel }.maxOf { it.version ?: 0L }
+            assertEquals(latest, channels.holds(channel, DELUXE_DOUBLE, NIGHT)?.version, channel)
+        }
     }
 
     /** One alert taken by the operators, its detection fields as written and its candidates as given. */

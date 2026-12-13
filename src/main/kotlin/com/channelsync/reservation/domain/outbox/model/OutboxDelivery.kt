@@ -47,6 +47,10 @@ data class AlertDelivery(
     val dates: List<DetectedDate>,
     val detectedAt: Instant,
 ) : OutboxDelivery {
+    init {
+        require(dates.isNotEmpty()) { "An overbooking alert without detected dates: $channelReservationId" }
+    }
+
     fun toAlert(candidates: List<ReassignmentCandidate>): OverbookingAlert =
         OverbookingAlert(
             channelCode = channelCode,

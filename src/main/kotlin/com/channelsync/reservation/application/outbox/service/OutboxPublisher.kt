@@ -51,15 +51,16 @@ class OutboxPublisher(
             val batch = deliveries.due(now, upTo, batchSize)
             if (batch.isEmpty()) return
             check(batch.any { it.id !in handled }) { "Rows ${batch.map { it.id }} stayed due after this poll" }
-            batch.filter { handled.add(it.id) }.forEach { publish(it, now) }
+            batch.filter { handled.add(it.id) }.forEach { publish(it, now, upTo) }
         }
     }
 
     private fun publish(
         delivery: OutboxDelivery,
         now: Instant,
+        upTo: Long,
     ) {
-        if (delivery is SnapshotDelivery && deliveries.supersedeIfOutdated(delivery.id)) return
+        if (delivery is SnapshotDelivery && deliveries.supersedeIfOutdated(delivery.id, upTo)) return
         try {
             send(delivery)
         } catch (
@@ -68,21 +69,21 @@ class OutboxPublisher(
             @Suppress("TooGenericExceptionCaught") failure: Exception,
         ) {
             val failures = delivery.attemptCount + 1
-            val retryAt = retryPolicy.nextRetryAt(failures, now)
+            val delay = retryPolicy.retryDelay(failures)
             if (retryPolicy.reachesLimit(failures)) {
                 log.error(
-                    "Delivery {} reached the alert threshold of {} failures, still retrying at {}: " +
+                    "Delivery {} reached the alert threshold of {} failures, still retrying every {}: " +
                         "hand it over to reconciliation or manual reprocessing ({})",
                     delivery.id,
                     failures,
-                    retryAt,
+                    delay,
                     delivery,
                     failure,
                 )
             } else {
-                log.warn("Delivery {} failed {} times, retrying at {}", delivery.id, failures, retryAt, failure)
+                log.warn("Delivery {} failed {} times, retrying in {}", delivery.id, failures, delay, failure)
             }
-            deliveries.markFailed(delivery.id, failures, retryAt)
+            deliveries.markFailed(delivery.id, failures, now, delay)
             return
         }
         deliveries.markDelivered(delivery.id)

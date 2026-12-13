@@ -134,6 +134,58 @@ class SyncNoLossIntegrationTest(
     }
 
     /**
+     * Version 2 of a key is committed while a poll runs, after the poll fixed its upper bound. It does
+     * not end version 1 in that poll: version 1 is sent, and version 2 follows in the next poll. Were it
+     * otherwise, a key that keeps changing could have every version superseded by one the poll cannot
+     * send yet, and the channel would keep an old remainder.
+     */
+    @Test
+    fun `동기화 무유실 (2) 발행기를 멈춘 상태에서 커밋 후 기동 (폴링 중에 커밋된 같은 키의 상위 버전은 이번 폴링의 발행을 막지 않음)`() {
+        openNights(NIGHT)
+        confirm(CreateRequest("D-0001", DELUXE_DOUBLE, NIGHT, SECOND_NIGHT))
+        val newer = mutableListOf<Long>()
+        channels.beforeTaking { taking ->
+            if (newer.isEmpty() && taking.channelCode != OTA_A) {
+                newer += fixture.insertSnapshotDelivery(OTA_A, DELUXE_DOUBLE, NIGHT, TOTAL - 2, version = 2)
+            }
+        }
+
+        publisher.publishDue(fixture.databaseNow())
+
+        val older = fixture.deliveries().single { it.targetChannel == OTA_A && it.version == 1L }
+        assertTrue(newer.single() > older.id, "version 2 was committed during the poll")
+        assertEquals(DELIVERED, older.status, "$older")
+        assertEquals(snapshot(OTA_A, NIGHT, available = TOTAL - 1, version = 1), held(OTA_A, NIGHT))
+        assertEquals(PENDING, rowOf(newer.single()).status)
+
+        channels.beforeTaking(null)
+        publisher.publishDue(fixture.databaseNow())
+
+        assertEquals(DELIVERED, rowOf(newer.single()).status)
+        assertEquals(snapshot(OTA_A, NIGHT, available = TOTAL - 2, version = 2), held(OTA_A, NIGHT))
+    }
+
+    /**
+     * A poll that started long ago, as one that worked through a long backlog. The row failing at its end
+     * still waits the whole backoff, counted from when it failed rather than from when the poll started.
+     */
+    @Test
+    fun `동기화 무유실 (1) 발행 어댑터가 처음 N회 예외 (재시도 시각은 실패한 시각부터 셈)`() {
+        val backoff =
+            environment.getRequiredProperty("reservation.outbox.publisher.retry-backoff", Duration::class.java)
+        openNights(NIGHT)
+        confirm(CreateRequest("D-0001", DELUXE_DOUBLE, NIGHT, SECOND_NIGHT))
+        channels.failNext(1)
+        val before = fixture.databaseNow()
+
+        publisher.publishDue(before.minus(Duration.ofHours(1)))
+
+        val failed = fixture.deliveries().single { it.status == FAILED }
+        val retryAt = assertNotNull(failed.nextRetryAt)
+        assertTrue(!retryAt.isBefore(before.plus(backoff)), "the backoff counts from the failure: $failed")
+    }
+
+    /**
      * Version 2 of one channel's night is queued ahead of version 1, as a replay or a second publisher
      * could leave them. Version 2 is delivered; version 1 is ended as superseded by version, not by its
      * place in the queue, and the channel keeps version 2.

@@ -404,6 +404,15 @@ class DatabaseFixture(
             .update()
     }
 
+    /** Empties the detected dates of every alert row, keeping its other fields. */
+    fun clearAlertDates() {
+        jdbcClient
+            .sql(
+                "UPDATE outbox_delivery SET payload = jsonb_set(payload, '{dates}', CAST('[]' AS jsonb)) " +
+                    "WHERE event_type = 'OVERBOOKING_DETECTED'",
+            ).update()
+    }
+
     /** Every outbox row with its delivery state, in id order. */
     fun deliveries(): List<DeliveryRow> =
         jdbcClient

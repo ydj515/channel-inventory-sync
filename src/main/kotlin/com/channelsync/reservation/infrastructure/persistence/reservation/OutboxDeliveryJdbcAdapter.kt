@@ -13,6 +13,7 @@ import org.springframework.stereotype.Repository
 import tools.jackson.databind.JsonNode
 import tools.jackson.databind.json.JsonMapper
 import java.sql.ResultSet
+import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
 import java.time.OffsetDateTime
@@ -59,7 +60,10 @@ class OutboxDeliveryJdbcAdapter(
             .query { rs, _ -> rs.toDeliveryOrUnreadable() }
             .list()
 
-    override fun supersedeIfOutdated(id: Long): Boolean =
+    override fun supersedeIfOutdated(
+        id: Long,
+        upTo: Long,
+    ): Boolean =
         jdbcClient
             .sql(
                 """
@@ -75,9 +79,11 @@ class OutboxDeliveryJdbcAdapter(
                             AND higher.room_type_id = o.room_type_id
                             AND higher.stay_date = o.stay_date
                             AND higher.version > o.version
+                            AND higher.id <= :upTo
                        )
                 """.trimIndent(),
             ).param("id", id)
+            .param("upTo", upTo)
             .update() == 1
 
     override fun markDelivered(id: Long) {
@@ -95,17 +101,22 @@ class OutboxDeliveryJdbcAdapter(
     override fun markFailed(
         id: Long,
         attemptCount: Int,
-        nextRetryAt: Instant,
+        notBefore: Instant,
+        delay: Duration,
     ) {
         jdbcClient
             .sql(
                 """
                 UPDATE outbox_delivery
-                   SET status = 'FAILED', attempt_count = :attemptCount, next_retry_at = :nextRetryAt
+                   SET status = 'FAILED',
+                       attempt_count = :attemptCount,
+                       next_retry_at = GREATEST(CAST(:notBefore AS timestamptz), clock_timestamp())
+                                       + :delayMillis * INTERVAL '1 millisecond'
                  WHERE id = :id
                 """.trimIndent(),
             ).param("attemptCount", attemptCount)
-            .param("nextRetryAt", nextRetryAt.atOffset(ZoneOffset.UTC))
+            .param("notBefore", notBefore.atOffset(ZoneOffset.UTC))
+            .param("delayMillis", delay.toMillis())
             .param("id", id)
             .update()
     }

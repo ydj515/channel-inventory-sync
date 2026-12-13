@@ -2,6 +2,7 @@ package com.channelsync.reservation.application.outbox.port.out
 
 import com.channelsync.reservation.domain.outbox.model.OutboxDelivery
 import com.channelsync.reservation.domain.outbox.model.UnreadableDelivery
+import java.time.Duration
 import java.time.Instant
 
 /**
@@ -32,19 +33,28 @@ interface OutboxDeliveryPort {
 
     /**
      * Ends the snapshot row [id] as `SUPERSEDED` when its channel has a higher version of the same room
-     * type and night, in any state. Another channel's rows do not count (rule 9).
+     * type and night, in any state. Another channel's rows do not count (rule 9). Only rows up to [upTo]
+     * count: a higher version committed after the poll started is left to the next poll, so it must not
+     * end the version this poll can still send.
      *
      * @return whether the row was superseded
      */
-    fun supersedeIfOutdated(id: Long): Boolean
+    fun supersedeIfOutdated(
+        id: Long,
+        upTo: Long,
+    ): Boolean
 
     /** Records that the channel took row [id], with the database time of now as its delivery time. */
     fun markDelivered(id: Long)
 
-    /** Records the [attemptCount]th failure of row [id], to be retried at [nextRetryAt]. */
+    /**
+     * Records the [attemptCount]th failure of row [id], to be retried [delay] after it failed: after the
+     * later of [notBefore] and the database time of now. A poll that ran long does not shorten the wait.
+     */
     fun markFailed(
         id: Long,
         attemptCount: Int,
-        nextRetryAt: Instant,
+        notBefore: Instant,
+        delay: Duration,
     )
 }
