@@ -23,6 +23,7 @@ import java.util.concurrent.atomic.AtomicReference
 import javax.sql.DataSource
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -123,6 +124,42 @@ class SyncNoLossStopIntegrationTest(
     }
 
     /**
+     * The channel failed the row once, and the publisher stops at the moment it calls the channel for the
+     * retry. Read from another connection at that moment, the row is still FAILED with no delivery time:
+     * a retry records its success after the channel took the snapshot, as a first delivery does. After
+     * the restart the same row is sent again and delivered.
+     */
+    @Test
+    fun `동기화 무유실 (7) 어댑터가 호출된 시점에 발행기를 중단 (재시도 중인 행도 호출 전에 성공을 기록하지 않음)`() {
+        confirm(CreateRequest("D-0001", DELUXE_DOUBLE, NIGHT, SECOND_NIGHT))
+        channels.failChannel(OTA_A)
+        publisher.publishDue(fixture.databaseNow())
+        val failed = fixture.deliveries().single { it.targetChannel == OTA_A }
+        assertEquals(FAILED, failed.status, "$failed")
+        val retryAt = assertNotNull(failed.nextRetryAt)
+        channels.recover(OTA_A)
+        val stateAtCall = AtomicReference<DeliveryRow>()
+        channels.beforeTaking { snapshot ->
+            if (snapshot.channelCode == OTA_A && stateAtCall.compareAndSet(null, rowOf(snapshot))) {
+                throw PublisherCrash("Publisher stopped while retrying the channel")
+            }
+        }
+
+        assertFailsWith<PublisherCrash> { publisher.publishDue(retryAt) }
+
+        val atCall = stateAtCall.get()
+        assertEquals(FAILED, atCall.status, "not delivered while the retry is called: $atCall")
+        assertNull(atCall.deliveredAt, "$atCall")
+        assertEquals(FAILED, rowOf(atCall.id).status, "a stop is not a failure of the channel")
+
+        channels.beforeTaking(null)
+        publisher.publishDue(retryAt)
+
+        assertEquals(DELIVERED, rowOf(atCall.id).status)
+        assertEquals(1, channels.taken.count { it.channelCode == OTA_A }, "sent again after the restart")
+    }
+
+    /**
      * The publisher stops right after the channel took the snapshot, before it recorded the success.
      * The row stays undelivered and the restarted publisher sends it again: the channel gets it twice,
      * which at-least-once delivery allows.
@@ -166,6 +203,8 @@ class SyncNoLossStopIntegrationTest(
                 it.version == snapshot.version
         }
 
+    private fun rowOf(id: Long): DeliveryRow = fixture.deliveries().single { it.id == id }
+
     private fun snapshot(
         channel: String,
         night: LocalDate,
@@ -176,5 +215,6 @@ class SyncNoLossStopIntegrationTest(
     private companion object {
         const val DELIVERED = "DELIVERED"
         const val PENDING = "PENDING"
+        const val FAILED = "FAILED"
     }
 }
