@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="ko" xmlns:th="http://www.thymeleaf.org">
+<html lang="ko" data-theme="light" xmlns:th="http://www.thymeleaf.org">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -14,63 +14,79 @@
     .closed { color: var(--pico-muted-color); }
     .blocked { color: var(--pico-ins-color); }
     .pending { color: var(--pico-del-color); }
-    .alert-card header { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 0.5rem; }
-    .cancelled { opacity: 0.6; }
+    :root { color-scheme: light; --ink: #203438; --quiet: #53666a; --border: #d4dfdc; --green: #175e56; }
+    body { background: #f4f7f6; color: var(--ink); font-family: "Apple SD Gothic Neo", "Malgun Gothic", system-ui, sans-serif; }
+    main.board { max-width: 1080px; margin: auto; padding: 22px clamp(16px, 4vw, 40px) 48px; }
+    .mast { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; border-bottom: 1px solid var(--border); padding-bottom: 12px; }
+    .mast strong { font-size: .85rem; }
+    a { color: var(--green); }
+    h1 { font-size: clamp(1.65rem,4vw,2.2rem); margin: 28px 0 8px; letter-spacing: -.045em; }
+    .intro, .meta, .options, .booking small, .candidates small { font-size: .8rem; color: var(--quiet); }
+    .intro { margin: 0 0 16px; }
+    .options { display: inline-flex; gap: 8px; align-items: center; cursor: pointer; margin-bottom: 14px; }
+    .options input { margin: 0; }
+    #alerts h2 { font-size: 1rem; margin: 0 0 10px; }
+    .alert-card { margin: 0 0 10px; padding: 16px 18px; border-radius: 9px; border: 1px solid var(--border); box-shadow: none; background: white; }
+    .pair { display: grid; grid-template-columns: 1.1fr 1fr; align-items: start; gap: 16px; }
+    .booking, .candidates { min-width: 0; }
+    .booking h3, .candidates strong { overflow-wrap: anywhere; font-size: 1rem; }
+    .booking h3 { margin: 5px 0; }
+    .meta { margin: 0; }
+    .candidates { background: #eaf3ef; border-radius: 7px; padding: 10px 15px; }
+    .candidates p { margin: 3px 0; color: #174d45; }
+    .candidates small { display: block; }
+    .cancelled .candidates { background: #f1f3f3; }
+    .diagnostics { display: none; margin: 14px 0 0; overflow: auto; }
+    .diagnostics table { margin: 8px 0 0; }
+    main:has(#show-delivery:checked) .diagnostics { display: block; }
+    .supplement { padding: 14px 0; border-top: 1px solid var(--border); margin: 0; }
     figure { overflow-x: auto; }
+    @media (max-width: 640px) { .pair { grid-template-columns: 1fr; gap: 10px; } }
   </style>
 </head>
 <body>
-<main class="container-fluid">
-  <h1>재고 동기화 운영 화면</h1>
-  <p><small>읽기 전용 화면입니다. 재고와 예약을 바꾸는 기능은 없습니다. 알림 목록은 5초마다 새로 고칩니다.</small></p>
+<main class="board">
+  <header class="mast">
+    <strong>객실 재고 운영 화면</strong>
+    <a th:if="${demoRun != null}" th:href="@{/ops}">최근 전체 알림 보기</a>
+  </header>
+  <h1>초과 예약과 재배정 후보</h1>
+  <p class="intro">같은 지점에서 숙박 기간 내내 비어 있는 상위 객실 타입을 표시합니다. 잔여 수량은 예약 간에 공유되므로 배정 전에 다시 확인하세요.</p>
+  <label class="options"><input type="checkbox" id="show-delivery"> 감지 사유와 채널 전달 상태 보기</label>
 
-  <section>
-    <h2>지표</h2>
-    <div class="grid">
-      <article th:with="d=${metrics.detection}">
-        <header>감지 지연 (수신 → 감지)</header>
-        <p>표본 <strong th:text="${d.samples}">0</strong>건</p>
-        <p th:if="${d.p50Ms != null}">
-          p50 <strong th:text="${d.p50Ms} + ' ms'">-</strong>,
-          p95 <strong th:text="${d.p95Ms} + ' ms'">-</strong>,
-          최대 <strong th:text="${d.maxMs} + ' ms'">-</strong>
-        </p>
-        <p th:if="${d.p50Ms == null}"><small>끝난 표본이 없습니다.</small></p>
-      </article>
-      <article th:with="b=${metrics.blocking}">
-        <header>차단 지연 (감지 → 모든 채널에 잔여 0 전달)</header>
-        <p>표본 <strong th:text="${b.samples}">0</strong>건, 대기 <strong th:text="${b.pending}">0</strong>건</p>
-        <p th:if="${b.p50Ms != null}">
-          p50 <strong th:text="${b.p50Ms} + ' ms'">-</strong>,
-          p95 <strong th:text="${b.p95Ms} + ' ms'">-</strong>,
-          최대 <strong th:text="${b.maxMs} + ' ms'">-</strong>
-        </p>
-        <p th:if="${b.p50Ms == null}"><small>끝난 표본이 없습니다.</small></p>
-      </article>
-    </div>
-  </section>
-
-  <section th:fragment="alerts" id="alerts" hx-get="/ops/alerts" hx-trigger="every 5s" hx-swap="outerHTML">
-    <h2>오버부킹 알림 <small th:text="'(' + ${#lists.size(alerts)} + '건)'">(0건)</small></h2>
-    <p th:if="${#lists.isEmpty(alerts)}">감지된 오버부킹이 없습니다.</p>
-    <article th:each="alert : ${alerts}" class="alert-card"
-             th:classappend="${alert.status.name() == 'CANCELLED'} ? 'cancelled'">
-      <header>
-        <strong th:text="${alert.channelCode} + ' / ' + ${alert.channelReservationId}">OTA_A / N-0001</strong>
-        <span>
-          <span th:text="${alert.status.name() == 'CANCELLED'} ? '취소됨' : '확정'">확정</span>
-          · 알림 전달 <span th:text="${alert.alertDelivery}">PENDING</span>
-        </span>
-      </header>
-      <p>
-        <span th:text="${alert.roomTypeCode}">GN-DLX-DBL</span>,
-        <span th:text="${alert.checkIn} + ' ~ ' + ${alert.checkOut}">2028-01-10 ~ 2028-01-11</span>
-        (<span th:text="${alert.channelType}">NOTIFY</span>),
-        감지 <span th:text="${#temporals.format(alert.detectedAt.atZone(zone), 'yyyy-MM-dd HH:mm:ss.SSS')}">-</span>
-      </p>
+  <section th:fragment="alerts" id="alerts"
+           th:attr="hx-get=${demoRun == null} ? @{/ops/alerts} : @{/ops/alerts(demoRun=${demoRun})}"
+           hx-trigger="every 5s" hx-swap="outerHTML">
+    <h2><span th:text="${demoRun == null} ? '최근 오버부킹 알림' : '이번 데모의 초과 예약'"></span>
+      <small th:text="|${#lists.size(alerts)}건|"></small></h2>
+    <p th:if="${#lists.isEmpty(alerts)}"
+       th:text="${demoRun == null} ? '감지된 초과 예약이 없습니다.' : '이 실행에서 감지된 초과 예약이 없습니다.'"></p>
+    <article th:each="alert : ${alerts}" class="alert-card" th:with="cancelled=${alert.status.name() == 'CANCELLED'}"
+             th:classappend="${cancelled} ? 'cancelled'">
+      <div class="pair">
+        <div class="booking">
+          <small th:text="|${alert.channelCode} · ${cancelled ? '취소됨' : '확정 예약'}|"></small>
+          <h3 th:text="${alert.channelReservationId}"></h3>
+          <p class="meta" th:text="|기존 객실 · ${roomNames[alert.roomTypeCode]}|"></p>
+          <p class="meta" th:text="|${alert.checkIn} 체크인 · ${alert.checkOut} 체크아웃|"></p>
+        </div>
+        <div class="candidates">
+          <small>재배정 후보</small>
+          <p th:if="${cancelled}">취소된 예약 · 재배정 불필요</p>
+          <th:block th:unless="${cancelled}">
+            <p th:if="${#lists.isEmpty(alert.candidates)}">숙박 기간 전체에 가능한 후보 없음</p>
+            <p th:each="candidate : ${alert.candidates}">
+              <strong th:text="${roomNames[candidate.roomTypeCode]}"></strong>
+              <small th:text="|전 숙박일 최소 잔여 ${candidate.minAvailable}실 · ${candidate.roomTypeCode} (등급 ${candidate.grade})|"></small>
+            </p>
+          </th:block>
+        </div>
+      </div>
+      <div class="diagnostics">
+        <small th:text="|감지 ${#temporals.format(alert.detectedAt.atZone(zone), 'yyyy-MM-dd HH:mm:ss')} · 알림 전달 ${alert.alertDelivery} · ${alert.channelType} · ${alert.roomTypeCode}|"></small>
       <table>
         <thead>
-        <tr><th>숙박일</th><th>사유</th><th>초과</th><th>채널 차단</th></tr>
+        <tr><th>숙박일</th><th>사유</th><th>감지 당시 초과</th><th>채널 차단</th></tr>
         </thead>
         <tbody>
         <tr th:each="date : ${alert.dates}">
@@ -86,20 +102,12 @@
         </tr>
         </tbody>
       </table>
-      <footer>
-        재배정 후보:
-        <span th:if="${#lists.isEmpty(alert.candidates)}">후보 없음</span>
-        <span th:each="candidate, it : ${alert.candidates}"
-              th:text="${candidate.roomTypeCode} + ' (등급 ' + ${candidate.grade} + ', 최소 잔여 ' + ${candidate.minAvailable} + ')' + (${it.last} ? '' : ', ')">
-          GN-JNR-STE (등급 3, 최소 잔여 5)
-        </span>
-        <br><small>후보는 지금 재고 기준의 제안이며 객실을 잡아 두지 않습니다. 배정 전에 다시 확인하세요.</small>
-      </footer>
+      </div>
     </article>
   </section>
 
-  <section>
-    <h2>재고 (오늘부터 14일)</h2>
+  <details class="supplement">
+    <summary>전체 객실 재고 · 오늘부터 14일</summary>
     <p th:if="${#lists.isEmpty(grid)}">기간 안에 개방된 재고가 없습니다.</p>
     <figure th:unless="${#lists.isEmpty(grid)}">
       <table class="grid-table">
@@ -128,7 +136,34 @@
       </table>
     </figure>
     <p><small>칸의 값은 잔여 / 전체 객실 수입니다. 초과 판매된 날짜는 넘은 객실 수를 표시합니다.</small></p>
-  </section>
+  </details>
+
+  <details class="supplement">
+    <summary>감지·차단 지연 지표</summary>
+    <div class="grid">
+      <article th:with="d=${metrics.detection}">
+        <header>감지 지연 (수신 → 감지)</header>
+        <p>표본 <strong th:text="${d.samples}">0</strong>건</p>
+        <p th:if="${d.p50Ms != null}">
+          p50 <strong th:text="${d.p50Ms} + ' ms'">-</strong>,
+          p95 <strong th:text="${d.p95Ms} + ' ms'">-</strong>,
+          최대 <strong th:text="${d.maxMs} + ' ms'">-</strong>
+        </p>
+        <p th:if="${d.p50Ms == null}"><small>끝난 표본이 없습니다.</small></p>
+      </article>
+      <article th:with="b=${metrics.blocking}">
+        <header>차단 지연 (감지 → 모든 채널에 잔여 0 전달)</header>
+        <p>표본 <strong th:text="${b.samples}">0</strong>건, 대기 <strong th:text="${b.pending}">0</strong>건</p>
+        <p th:if="${b.p50Ms != null}">
+          p50 <strong th:text="${b.p50Ms} + ' ms'">-</strong>,
+          p95 <strong th:text="${b.p95Ms} + ' ms'">-</strong>,
+          최대 <strong th:text="${b.maxMs} + ' ms'">-</strong>
+        </p>
+        <p th:if="${b.p50Ms == null}"><small>끝난 표본이 없습니다.</small></p>
+      </article>
+    </div>
+  </details>
+
 </main>
 </body>
 </html>

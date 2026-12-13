@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>시나리오 콘솔</title>
+  <title>객실 오버부킹 데모</title>
   <script th:src="@{/vendor/htmx.min.js}" defer></script>
   <style>
     :root {
@@ -32,28 +32,76 @@
     button { font: inherit; cursor: pointer; }
     button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 
-    .shell { display: grid; grid-template-columns: minmax(600px, 48%) 1fr; height: 100vh; }
-    .panel { overflow-y: auto; padding: 20px 22px 28px; display: flex; flex-direction: column; gap: 18px; }
-    #ops { width: 100%; height: 100vh; border: 0; border-left: 1px solid var(--line); background: var(--surface); }
-
-    .masthead h1 { font-size: 19px; font-weight: 700; letter-spacing: -0.01em; }
-    .masthead p { color: var(--muted); margin-top: 2px; }
-
-    .scenarios { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
-    .scenario {
-      display: flex; flex-direction: column; gap: 5px; padding: 10px 11px;
-      background: var(--surface); border: 1px solid var(--line); border-radius: 6px;
-    }
-    .scenario h2 { font-size: 13.5px; font-weight: 700; }
-    .scenario p { color: var(--muted); font-size: 12px; line-height: 1.45; flex: 1; }
-    .scenario .refs { color: var(--faint); font-size: 11px; flex: none; }
-    .run {
-      align-self: flex-start; padding: 4px 12px; border-radius: 4px; border: 1px solid var(--ink);
-      background: var(--ink); color: #fff; font-size: 12.5px; font-weight: 600;
-    }
-    .run:hover { background: #33475a; }
-    .run[disabled] { opacity: 0.45; cursor: progress; }
-
+    .shell { max-width: 1160px; margin: auto; padding: 26px 28px 60px; }
+    .topline { display: flex; justify-content: space-between; align-items: center; padding-bottom: 14px; border-bottom: 1px solid var(--line); font-weight: 700; }
+    a { color: #245c60; text-underline-offset: 4px; }
+    .topline a { font-weight: 500; }
+    .claim { padding: 34px 0 24px; }
+    .claim h1 { font-size: clamp(28px, 3.8vw, 42px); line-height: 1.2; letter-spacing: -.045em; word-break: keep-all; }
+    .claim p { margin-top: 12px; font-size: 16px; color: var(--muted); }
+    .run { border: 1px solid #175e56; background: #175e56; color: white; border-radius: 7px; padding: 10px 16px; font-weight: 700; }
+    .run:hover { background: #114941; }
+    .run[disabled] { opacity: .55; cursor: progress; }
+    .run.ghost { color: #175e56; background: white; font-size: 13px; padding: 6px 10px; }
+    .steps { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; align-items: stretch; }
+    .step { display: flex; flex-direction: column; gap: 10px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 20px; }
+    .kicker { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; font-weight: 600; }
+    .step-num { width: 22px; height: 22px; border-radius: 50%; background: var(--ink); color: white; font-size: 12px; display: inline-flex; align-items: center; justify-content: center; }
+    .step h2 { font-size: 30px; letter-spacing: -.04em; line-height: 1.1; }
+    .lead { color: var(--muted); word-break: keep-all; min-height: 3em; }
+    .step .run { align-self: flex-start; margin-top: auto; }
+    .proof { color: var(--faint); font-size: 11.5px; word-break: keep-all; }
+    .summary { padding: 14px; border-radius: 10px; background: var(--panel); }
+    .tiles { display: grid; gap: 6px; }
+    .tiles.ten { grid-template-columns: repeat(5, 1fr); }
+    .tiles.five { grid-template-columns: repeat(5, 1fr); }
+    .tiles i { height: 30px; border-radius: 6px; border: 1.5px dashed #b9c4cf; background: white; }
+    .tiles i.ok { border: 0; background: var(--ok); }
+    .tiles i.refused { border: 1.5px solid #d9c3a6; background: repeating-linear-gradient(135deg, #f7efe4 0 5px, #ecdcc7 5px 7px); }
+    .tiles i.oversold { border: 0; background: var(--oversold); }
+    .tiles i.neutral { border: 0; background: var(--neutral); }
+    .expect { margin-top: 10px; color: var(--muted); }
+    .metrics { display: flex; gap: 18px; margin-top: 12px; }
+    .metric b { display: block; font-size: 28px; line-height: 1.1; letter-spacing: -.03em; }
+    .metric span { color: var(--muted); font-size: 12px; }
+    .metric.mismatch b { color: var(--oversold); }
+    .verdict { margin-top: 10px; font-size: 12px; font-weight: 600; }
+    .verdict.match { color: var(--ok); }
+    .verdict.match::before { content: "✓ "; }
+    .verdict.mismatch { color: var(--oversold); }
+    .summary a { display: inline-block; margin-top: 8px; font-size: 12.5px; }
+    .lights { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+    .lights li { display: grid; grid-template-columns: 12px 64px 1fr; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 8px; background: var(--panel); font-size: 12.5px; }
+    .lights .light { width: 10px; height: 10px; border-radius: 50%; background: #c3ccd5; }
+    .lights li.ok .light { background: var(--ok); }
+    .lights li.pending .light { background: var(--refused); }
+    .lights li.failing { background: #fbeceb; color: var(--oversold); font-weight: 600; }
+    .lights li.failing .light { background: var(--oversold); box-shadow: 0 0 0 4px #f4c9c5; }
+    .lights-note, .empty { color: var(--faint); font-size: 11.5px; margin-top: 6px; }
+    .empty { padding: 14px; border-radius: 10px; background: var(--panel); margin: 0; }
+    .switch-label { color: var(--muted); font-size: 12px; margin: 4px 0 6px; }
+    #result:not(:empty) { margin-top: 18px; }
+    .extras { margin-top: 12px; border: 1px solid var(--line); border-radius: 8px; background: white; }
+    summary { cursor: pointer; font-weight: 650; padding: 15px 18px; }
+    :is(summary, a, button):focus-visible { outline: 3px solid #236c89; outline-offset: 3px; }
+    .extras > section, .extras > p, .extras > .scenarios { margin: 0 18px 18px; }
+    .scenarios { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+    .scenario { padding: 15px; border: 1px solid var(--line); border-radius: 6px; }
+    .scenario h2 { font-size: 15px; }
+    .scenario p { margin: 6px 0 12px; color: var(--muted); }
+    .scenario small { display: block; margin-bottom: 10px; color: var(--muted); }
+    .scenario .run { font-size: 13px; padding: 6px 10px; color: #175e56; background: white; }
+    #result { scroll-margin: 14px; }
+    .outcomes.small { margin: 8px 0; padding: 8px 0; }
+    .outcomes.small dd { font-size: 16px; }
+    .outcomes { display: flex; gap: 16px 32px; flex-wrap: wrap; margin: 16px 0; padding: 12px 0; border-block: 1px solid var(--line); }
+    .outcomes dt { color: var(--muted); }
+    .outcomes dd { margin: 0; font-size: 24px; font-weight: 700; }
+    .outcomes dd { color: #175e56; }
+    .technical { margin-top: 16px; border-top: 1px solid var(--line); }
+    .technical > summary { padding-left: 0; }
+    .scroll-table { overflow-x: auto; }
+    #ops { width: 100%; height: 64vh; border: 0; border-top: 1px solid var(--line); }
     .flow { background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 14px 14px 12px; }
     .flow-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
     .flow-head h2 { font-size: 14px; font-weight: 700; }
@@ -83,6 +131,7 @@
     .outbox-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
     .outbox-head .when { color: var(--muted); }
     .outbox > p { color: var(--muted); margin: 4px 0 0; }
+    .outbox { overflow-x: auto; }
     .outbox table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 11.5px; }
     .outbox th { text-align: left; font-weight: 600; color: var(--muted); padding: 4px 6px; border-bottom: 1px solid var(--line); }
     .outbox td { padding: 4px 6px; border-bottom: 1px solid var(--panel); white-space: nowrap; }
@@ -112,8 +161,8 @@
     .timing-note { color: var(--muted); margin-top: 6px; }
     .notice { color: var(--oversold); margin-top: 8px; }
 
-    .faults h2 { font-size: 13.5px; font-weight: 700; }
-    .faults p { color: var(--muted); margin: 2px 0 8px; }
+    .outbox .technical { margin-top: 8px; border-top: 0; }
+    .outbox .technical > summary { padding: 6px 0; font-size: 12px; color: var(--muted); }
     .switches { display: flex; flex-wrap: wrap; gap: 6px; }
     .switch {
       display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 4px;
@@ -122,46 +171,149 @@
     .switch .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); }
     .switch[aria-pressed="true"] { border-color: var(--oversold); color: var(--oversold); }
     .switch[aria-pressed="true"] .dot { background: var(--oversold); }
-    .footnote { color: var(--faint); font-size: 11.5px; }
+    .footnote { margin-top: 16px; color: var(--muted); font-size: 11.5px; }
 
-    @media (max-width: 1100px) {
-      .shell { grid-template-columns: 1fr; height: auto; }
-      .panel { overflow: visible; }
-      #ops { height: 90vh; border-left: 0; border-top: 1px solid var(--line); }
+    @media (max-width: 900px) { .steps { grid-template-columns: 1fr; } .lead { min-height: 0; } }
+    @media (max-width: 620px) {
+      .shell { padding: 16px 14px 32px; }
+      .scenarios, .steps { grid-template-columns: 1fr; }
+      .claim { padding: 22px 0 14px; }
+      .flow-head { flex-wrap: wrap; }
     }
-    @media (max-width: 1300px) and (min-width: 1101px), (max-width: 720px) { .scenarios { grid-template-columns: 1fr 1fr; } }
-    @media (max-width: 480px) { .scenarios { grid-template-columns: 1fr; } }
     @media (prefers-reduced-motion: reduce) { .token, .inventory rect { transition: none; } }
   </style>
 </head>
 <body>
-<div class="shell">
-  <div class="panel">
-    <header class="masthead">
-      <h1>시나리오 콘솔</h1>
-      <p>버튼을 누르면 콘솔이 채널을 대신해 예약 API를 호출합니다. 요청이 어떻게 처리되는지는 아래 그림에서, 처리 결과는 오른쪽 운영 화면에서 확인할 수 있습니다.</p>
-    </header>
-
-    <section class="scenarios" aria-label="시나리오">
-      <article class="scenario" th:each="card : ${cards}">
-        <h2 th:text="${card.title}">통보형 초과</h2>
-        <p th:text="${card.description}">설명</p>
-        <p class="refs" th:text="'검증 시나리오: ' + ${#strings.listJoin(card.scenarioNames, ', ')}">검증 시나리오</p>
-        <button class="run" th:attr="hx-post=@{/demo/scenarios/{slug}(slug=${card.slug})}"
-                hx-target="#result" hx-swap="outerHTML" hx-disabled-elt=".run">실행</button>
-      </article>
+<main class="shell">
+    <header class="topline"><span>객실 오버부킹 데모</span><a th:href="@{/ops}">전체 운영 화면 열기</a></header>
+    <section class="claim">
+      <h1>막을 수 있으면 막고,<br>막을 수 없으면 바로 감지합니다</h1>
+      <p>남은 방 2실에 예약이 몰릴 때, 채널 종류에 따라 다르게 대응합니다.</p>
     </section>
 
-    <section th:fragment="result" id="result" class="flow" aria-label="요청 흐름">
-      <div class="flow-head">
-        <h2 th:text="${view != null} ? ${view.title} : '요청 흐름'">요청 흐름</h2>
-        <span>
-          <span class="when" th:if="${view != null and view.run.stayDate != null}"
-                th:text="${view.run.stayDate} + ' 숙박, 디럭스 더블(GN-DLX-DBL)'">숙박일</span>
-          <button type="button" class="replay" th:if="${view != null and view.run.executed}" onclick="window.demoFlow.replay()">다시 보기</button>
-        </span>
-      </div>
+    <ol class="steps">
+      <li class="step">
+        <p class="kicker"><span class="step-num">1</span>자사 예약, 직접 연동 채널</p>
+        <h2>막는다</h2>
+        <p class="lead">팔기 전에 재고를 확인하는 채널입니다. 10건이 동시에 와도 2건만 받습니다.</p>
+        <div id="result-pre" class="summary">
+          <div class="tiles ten" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+          <p class="expect">예상 결과: 확정 2, 매진 거절 8, 초과 판매 0</p>
+        </div>
+        <button type="button" class="run" th:attr="hx-post=@{/demo/scenarios/pre-reserve-burst}"
+                hx-target="#result" hx-swap="outerHTML" hx-disabled-elt=".run">10건 동시에 보내기</button>
+        <p class="proof">자동 테스트 "사전 확보형 오버부킹 0건"에서 동시 요청 100건으로 확인</p>
+      </li>
 
+      <li class="step">
+        <p class="kicker"><span class="step-num">2</span>OTA 채널</p>
+        <h2>감지한다</h2>
+        <p class="lead">이미 판매한 예약을 통보하는 채널입니다. 거절할 수 없으니 모두 받고, 넘친 3건은 바로 알립니다.</p>
+        <div id="result-notify" class="summary">
+          <div class="tiles five" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+          <p class="expect">예상 결과: 접수 5, 초과 감지 3, 남은 방 -3</p>
+        </div>
+        <button type="button" class="run" th:attr="hx-post=@{/demo/scenarios/notify-oversell}"
+                hx-target="#result" hx-swap="outerHTML" hx-disabled-elt=".run">OTA 예약 5건 보내기</button>
+        <p class="proof">자동 테스트 "통보형 초과 감지와 알림"으로 확인. 부하 테스트 2,000건에서 감지까지 p95 6.3ms</p>
+      </li>
+
+      <li class="step">
+        <p class="kicker"><span class="step-num">3</span>모든 채널</p>
+        <h2>퍼뜨린다</h2>
+        <p class="lead">바뀐 재고를 채널 4곳에 보냅니다. 장애가 난 채널에는 다시 시도해 끝내 전달합니다.</p>
+    <section th:fragment="outbox" id="outbox" class="outbox" aria-label="Outbox 전달 현황"
+             hx-get="/demo/outbox" hx-trigger="every 2s, refresh" hx-swap="outerHTML">
+      <p class="empty" th:if="${outbox.stayDate == null}">아직 보낸 재고가 없습니다. 1단계나 2단계를 먼저 실행하세요.</p>
+      <th:block th:if="${outbox.stayDate != null}">
+        <ul class="lights">
+          <li th:each="t : ${outbox.targets}"
+              th:classappend="${t.failed > 0} ? 'failing' : (${t.pending > 0} ? 'pending' : (${t.delivered > 0} ? 'ok' : 'idle'))">
+            <span class="light" aria-hidden="true"></span>
+            <strong th:text="${t.label}">OTA_B</strong>
+            <span th:text="${t.failed > 0} ? |전송 실패, 재시도 대기 ${t.failed}건| : (${t.pending > 0} ? '보내는 중' : (${t.delivered > 0} ? '모두 전달됨' : '보낼 것 없음'))">모두 전달됨</span>
+          </li>
+        </ul>
+        <p class="lights-note" th:text="|${outbox.stayDate} 숙박일 기준, 2초마다 새로 읽습니다.|"></p>
+      </th:block>
+      <details class="technical">
+        <summary>Outbox 기록 자세히 보기</summary>
+      <th:block th:if="${outbox.stayDate != null}">
+        <table class="counts">
+          <thead><tr><th>대상</th><th class="num">대기</th><th class="num">재시도 대기</th><th class="num">전달됨</th><th class="num">대체됨</th></tr></thead>
+          <tbody>
+            <tr th:each="t : ${outbox.targets}" th:attr="data-target=${t.target}" th:classappend="${t.failed > 0} ? 'failing'">
+              <td th:text="${t.label}">OTA_B</td>
+              <td data-status="PENDING" class="num" th:classappend="${t.pending == 0} ? 'zero'" th:text="${t.pending}">0</td>
+              <td data-status="FAILED" class="num failed" th:classappend="${t.failed == 0} ? 'zero'" th:text="${t.failed}">0</td>
+              <td data-status="DELIVERED" class="num" th:classappend="${t.delivered == 0} ? 'zero'" th:text="${t.delivered}">0</td>
+              <td data-status="SUPERSEDED" class="num" th:classappend="${t.superseded == 0} ? 'zero'" th:text="${t.superseded}">0</td>
+            </tr>
+          </tbody>
+        </table>
+        <table class="rows">
+          <thead><tr><th>#</th><th>종류</th><th>대상</th><th>내용</th><th>상태</th><th>실패 횟수</th><th>다음 재시도</th><th>전달 시각</th></tr></thead>
+          <tbody>
+            <tr th:each="row : ${outbox.rows}" th:classappend="${row.status}">
+              <td class="muted" th:text="${row.id}">1</td>
+              <td th:text="${row.kind}">재고 스냅샷</td>
+              <td th:text="${row.target}">OTA_B</td>
+              <td class="muted" th:text="${row.snapshot}">버전 5, 남은 방 0</td>
+              <td class="status" th:classappend="${row.status}" th:text="${row.statusLabel}">재시도 대기</td>
+              <td th:text="${row.attemptCount}">1</td>
+              <td th:text="${row.nextRetryAt}"></td>
+              <td class="muted" th:text="${row.deliveredAt}"></td>
+            </tr>
+          </tbody>
+        </table>
+      </th:block>
+      </details>
+    </section>
+    <section th:fragment="faults" id="faults" class="faults" aria-label="채널 장애">
+      <p class="switch-label">채널 장애 스위치(눌러서 켜고 끄기)</p>
+      <div class="switches">
+        <button type="button" class="switch" th:each="fault : ${faults}"
+                th:attr="hx-post=@{/demo/channels/{code}/fault(code=${fault.channelCode},enabled=${!fault.failing})},aria-pressed=${fault.failing}"
+                hx-target="#faults" hx-swap="outerHTML">
+          <span class="dot" aria-hidden="true"></span>
+          <span th:text="${fault.channelCode} + (${fault.failing} ? ' 장애 중' : ' 정상')">OTA_B 정상</span>
+        </button>
+      </div>
+    </section>
+
+        <p class="proof">부하 테스트에서 초과 발생부터 모든 채널 전달까지 p95 1,020.6ms</p>
+      </li>
+    </ol>
+
+    <section th:fragment="result" id="result" tabindex="-1" aria-label="이번 실행 결과">
+      <th:block th:if="${view != null}">
+        <div th:if="${!view.checks.isEmpty()}" th:id="${view.slot}" class="summary done" hx-swap-oob="true">
+          <div class="tiles" th:classappend="${view.rows.size() > 5} ? 'ten' : 'five'">
+            <i th:each="row : ${view.rows}" th:class="${row.tone}" th:title="|${row.channelCode} ${row.pathLabel}|"></i>
+          </div>
+          <div class="metrics">
+            <div th:each="c : ${view.checks}" class="metric" th:classappend="${c.matches} ? 'match' : 'mismatch'">
+              <b th:text="${c.actual}">2</b><span th:text="${c.label}">확정</span>
+            </div>
+          </div>
+          <p class="verdict" th:classappend="${view.checks.?[!matches].isEmpty()} ? 'match' : 'mismatch'"
+             th:text="${view.checks.?[!matches].isEmpty()} ? |예상과 일치합니다. API 응답과 실행 후 DB 재고(${view.run.stayDate})로 확인했습니다.| : '예상과 다른 값이 있습니다.'">예상과 일치합니다.</p>
+          <a th:if="${view.run.demoRun != null}" th:href="@{/ops(demoRun=${view.run.demoRun})}">운영 화면에서 초과 알림 3건과 재배정 후보 보기</a>
+        </div>
+        <div class="flow">
+          <div class="flow-head">
+            <h3 th:text="|방금 실행한 시나리오: ${view.title}|">방금 실행한 시나리오</h3>
+            <span class="when" th:if="${view.run.stayDate != null}" th:text="|${view.run.stayDate} 숙박, 디럭스 더블|"></span>
+          </div>
+          <p class="notice" th:unless="${view.run.executed}" th:text="${view.run.message}"></p>
+          <th:block th:if="${view.run.executed}">
+            <dl class="outcomes" th:if="${view.checks.isEmpty()}">
+              <div><dt>보낸 요청</dt><dd th:text="|${view.rows.size()}건|"></dd></div>
+              <div th:each="outcome : ${view.pathCounts}"><dt th:text="${outcome.key}"></dt><dd th:text="|${outcome.value}건|"></dd></div>
+            </dl>
+          <details class="technical" id="flow-details">
+            <summary>요청 처리 순서 보기(흐름 그림과 로그)</summary>
+            <button type="button" class="replay" onclick="window.demoFlow.replay()">흐름 다시 보기</button>
       <svg viewBox="0 0 640 318" role="img" aria-label="채널, 예약 API, 재고 행, 결과로 이어지는 요청 흐름">
         <g class="edges">
           <path class="edge" d="M100 55 H150 M100 120 H150 M100 185 H150 M100 250 H150"/>
@@ -198,12 +350,8 @@
         <g id="flow-tokens"></g>
       </svg>
 
-      <p class="caption" id="flow-caption" aria-live="polite"
-         th:text="${view == null} ? '시나리오를 실행하면 요청마다 어디를 거쳐 어떻게 끝났는지 이 그림에서 차례로 보여 줍니다.' : ''"></p>
-
-      <th:block th:if="${view != null}">
-        <p class="notice" th:if="${!view.run.executed}" th:text="${view.run.message}">안내</p>
-        <th:block th:if="${view.run.executed}">
+      <p class="caption" id="flow-caption"></p>
+      <div class="scroll-table">
           <table class="log">
             <thead>
             <tr><th>#</th><th>요청</th><th>채널</th><th>예약번호</th><th>HTTP</th><th>API 결과</th><th>처리 경로</th><th>소요 시간</th></tr>
@@ -225,74 +373,38 @@
             </tr>
             </tbody>
           </table>
+          </div>
           <p class="timing-note" th:if="${view.run.concurrent and view.finishedInTurn}"
              th:text="'응답 시간 ' + ${view.fastestMs} + ' ~ ' + ${view.slowestMs} + ' ms. 응답이 하나씩 차례로 돌아왔습니다. 같은 재고 행의 잠금을 오래 기다린 요청일수록 늦게 끝났습니다.'">응답 시간</p>
           <p class="timing-note" th:if="${view.run.concurrent and !view.finishedInTurn}"
-             th:text="'응답 시간 ' + ${view.fastestMs} + ' ~ ' + ${view.slowestMs} + ' ms. 잠금을 잡고 있는 시간이 짧아 응답은 거의 동시에 돌아왔습니다. 그림의 순서는 재고 버전으로 확인한 실제 잠금 순서이며, 보기 쉽게 천천히 재생한 것입니다.'">응답 시간</p>
+             th:text="'응답 시간 ' + ${view.fastestMs} + ' ~ ' + ${view.slowestMs} + ' ms. 잠금을 쥐고 있는 시간이 짧아 응답이 거의 동시에 돌아왔습니다. 그림의 순서는 재고 버전으로 확인한 실제 잠금 순서이고, 보기 쉽게 느리게 재생했습니다.'">응답 시간</p>
           <p class="timing-note" th:unless="${view.run.concurrent}"
              th:text="'요청을 하나씩 순서대로 보냈습니다. 가장 오래 걸린 요청은 ' + ${view.slowestMs} + ' ms입니다.'">응답 시간</p>
-        </th:block>
-        <script type="application/json" id="flow-data" th:if="${view.run.executed}" th:utext="${view.flowJson}"></script>
+          </details>
+            <script type="application/json" id="flow-data" th:utext="${view.flowJson}"></script>
+          </th:block>
+        </div>
       </th:block>
     </section>
+    <p id="run-error" role="alert" hidden>실행 결과를 불러오지 못했습니다. 운영 화면에서 처리 여부를 확인해 주세요.</p>
 
-    <section th:fragment="faults" id="faults" class="faults" aria-label="채널 장애">
-      <h2>채널 장애</h2>
-      <p>켜면 해당 채널로 가는 재고 전송이 실패하고, 발행기가 간격을 늘려 가며 다시 시도합니다. 끄면 다음 재시도 때 전달됩니다.</p>
-      <div class="switches">
-        <button type="button" class="switch" th:each="fault : ${faults}"
-                th:attr="hx-post=@{/demo/channels/{code}/fault(code=${fault.channelCode},enabled=${!fault.failing})},aria-pressed=${fault.failing}"
-                hx-target="#faults" hx-swap="outerHTML">
-          <span class="dot" aria-hidden="true"></span>
-          <span th:text="${fault.channelCode} + (${fault.failing} ? ' 장애 중' : ' 정상')">OTA_B 정상</span>
-        </button>
+    <details class="extras">
+      <summary>다른 시나리오 실행하기(유형 혼합, 초과 예약 취소, 중복 재전송)</summary>
+      <div class="scenarios">
+        <article class="scenario" th:each="card : ${cards}" th:unless="${card.slug == 'notify-oversell' or card.slug == 'pre-reserve-burst'}">
+          <h2 th:text="${card.title}"></h2><p th:text="${card.description}"></p>
+          <small th:text="|검증 항목: ${#strings.listJoin(card.scenarioNames, ', ')}|"></small>
+          <button type="button" class="run ghost" th:attr="hx-post=@{/demo/scenarios/{slug}(slug=${card.slug})},aria-label=|${card.title} 실행|"
+                  hx-target="#result" hx-swap="outerHTML" hx-disabled-elt=".run">실행</button>
+        </article>
       </div>
-    </section>
-
-    <section th:fragment="outbox" id="outbox" class="outbox" aria-label="Outbox 전달 현황"
-             hx-get="/demo/outbox" hx-trigger="every 2s, refresh" hx-swap="outerHTML">
-      <div class="outbox-head">
-        <h2>Outbox 전달 현황</h2>
-        <span class="when" th:if="${outbox.stayDate != null}" th:text="${outbox.stayDate} + ' 숙박, 디럭스 더블'">숙박일</span>
-      </div>
-      <p>재고를 바꾼 트랜잭션이 채널마다 보낼 스냅샷을 Outbox에 함께 기록하고, 발행기가 1초마다 꺼내 보냅니다. 장애 중인 채널의 행은 재시도 대기로 남았다가 장애를 끄면 다음 재시도 때 전달됩니다. 같은 채널에 더 새 버전이 있으면 이전 버전은 보내지 않고 대체됨으로 끝납니다.</p>
-      <p th:if="${outbox.stayDate == null}">아직 기록된 스냅샷이 없습니다. 재고를 바꾸는 시나리오를 실행하면 여기에 나타납니다.</p>
-      <th:block th:if="${outbox.stayDate != null}">
-        <table class="counts">
-          <thead><tr><th>대상</th><th class="num">대기</th><th class="num">재시도 대기</th><th class="num">전달됨</th><th class="num">대체됨</th></tr></thead>
-          <tbody>
-            <tr th:each="t : ${outbox.targets}" th:attr="data-target=${t.target}" th:classappend="${t.failed > 0} ? 'failing'">
-              <td th:text="${t.label}">OTA_B</td>
-              <td data-status="PENDING" class="num" th:classappend="${t.pending == 0} ? 'zero'" th:text="${t.pending}">0</td>
-              <td data-status="FAILED" class="num failed" th:classappend="${t.failed == 0} ? 'zero'" th:text="${t.failed}">0</td>
-              <td data-status="DELIVERED" class="num" th:classappend="${t.delivered == 0} ? 'zero'" th:text="${t.delivered}">0</td>
-              <td data-status="SUPERSEDED" class="num" th:classappend="${t.superseded == 0} ? 'zero'" th:text="${t.superseded}">0</td>
-            </tr>
-          </tbody>
-        </table>
-        <table class="rows">
-          <thead><tr><th>#</th><th>종류</th><th>대상</th><th>내용</th><th>상태</th><th>실패 횟수</th><th>다음 재시도</th><th>전달 시각</th></tr></thead>
-          <tbody>
-            <tr th:each="row : ${outbox.rows}" th:classappend="${row.status}">
-              <td class="muted" th:text="${row.id}">1</td>
-              <td th:text="${row.kind}">재고 스냅샷</td>
-              <td th:text="${row.target}">OTA_B</td>
-              <td class="muted" th:text="${row.snapshot}">버전 5, 남은 방 0</td>
-              <td class="status" th:classappend="${row.status}" th:text="${row.statusLabel}">재시도 대기</td>
-              <td th:text="${row.attemptCount}">1</td>
-              <td th:text="${row.nextRetryAt}"></td>
-              <td class="muted" th:text="${row.deliveredAt}"></td>
-            </tr>
-          </tbody>
-        </table>
-      </th:block>
-    </section>
-
-    <p class="footnote">기존 데이터를 지우지 않기 위해, 새 날짜가 필요한 시나리오는 실행할 때마다 아직 쓰지 않은 날짜를 하나씩 사용합니다. 14일을 모두 쓰면 앱을 다시 시작하세요.</p>
-  </div>
-
-  <iframe id="ops" src="/ops" title="운영 화면"></iframe>
-</div>
+    </details>
+    <details class="extras">
+      <summary>운영 화면 전체 보기(재고 격자와 알림)</summary>
+      <iframe id="ops" src="/ops" title="전체 재고와 운영 알림" loading="lazy"></iframe>
+    </details>
+    <p class="footnote">새 날짜가 필요한 시나리오는 실행할 때마다 다른 숙박일을 씁니다. 준비된 14일을 모두 쓰면 앱을 다시 시작하세요.</p>
+</main>
 
 <script>
   (function () {
@@ -343,9 +455,9 @@
     function describe(request, remaining) {
       const who = '<strong>' + request.number + '번</strong> ' + request.channelCode;
       switch (request.path) {
-        case 'DEDUCTED': return who + ': 재고 행 잠금을 잡고 1실을 차감해 확정했습니다(남은 방 ' + remaining + ').';
+        case 'DEDUCTED': return who + ': 재고 행을 잠그고 1실을 차감해 확정했습니다(남은 방 ' + remaining + ').';
         case 'OVERSOLD': return who + ': 통보는 거절할 수 없어 그대로 차감했습니다(남은 방 ' + remaining + '). 같은 트랜잭션에서 초과를 감지해 운영 알림을 Outbox에 기록했습니다.';
-        case 'REJECTED': return who + ': 잠금을 잡았지만 남은 방이 없어 차감하지 못했습니다. 키 행까지 롤백하고 SOLD_OUT으로 응답했습니다.';
+        case 'REJECTED': return who + ': 재고 행을 잠갔지만 남은 방이 없어 차감하지 않았습니다. 키 행까지 롤백하고 SOLD_OUT으로 응답했습니다.';
         case 'REPLAYED': return who + ': 이미 확정된 예약번호입니다. 재고는 건드리지 않고, 처음 저장한 응답을 그대로 돌려주었습니다.';
         case 'ALREADY_CANCELLED': return who + ': 이미 취소된 예약번호입니다. 재고는 건드리지 않고 ALREADY_CANCELLED로 거절했습니다.';
         case 'CANCEL_RECORDED': return who + ': 생성보다 취소가 먼저 도착했습니다. 키 행에 취소 사실만 기록하고 재고는 그대로 둡니다.';
@@ -378,7 +490,7 @@
 
     async function passInventory(request, state, counts, mine) {
       moveTo(request.token, 410, 140);
-      setLock(request.number + '번 요청이 잠금 중', true);
+      setLock(request.number + '번 요청이 잠금 보유', true);
       await wait(380);
       if (mine !== generation) return false;
       if (request.path === 'DEDUCTED' || request.path === 'OVERSOLD') state.remaining -= 1;
@@ -417,7 +529,7 @@
       requests.forEach((r) => { r.token.style.transition = ''; });
 
       if (data.concurrent) {
-        caption('<strong>' + requests.length + '건</strong>이 ' + [...new Set(requests.map((r) => r.channelCode))].join(', ') + '에서 한꺼번에 출발합니다.');
+        caption('<strong>' + requests.length + '건</strong>이 ' + [...new Set(requests.map((r) => r.channelCode))].join(', ') + '에서 동시에 출발합니다.');
         await wait(900); if (mine !== generation) return;
         requests.forEach((r, i) => moveTo(r.token, 198, 82 + i * (196 / Math.max(requests.length - 1, 1))));
         caption('예약번호가 모두 달라 키 행에서는 서로 기다리지 않고 예약 API를 통과합니다.');
@@ -475,18 +587,35 @@
 
     window.demoFlow = { replay: () => play(current()) };
 
+    const isSlot = (id) => id === 'result';
+
+    document.addEventListener('htmx:beforeRequest', (event) => {
+      if (isSlot(event.detail.target.id)) $('run-error').hidden = true;
+    });
+    document.addEventListener('htmx:afterRequest', (event) => {
+      if (isSlot(event.detail.target.id) && event.detail.failed) $('run-error').hidden = false;
+    });
+
     document.addEventListener('htmx:afterSwap', (event) => {
       const swapped = event.detail.target.id;
-      if (swapped === 'result' || swapped === 'faults') {
+      if (isSlot(swapped) || swapped === 'faults') {
         const outbox = $('outbox');
         if (outbox) htmx.trigger(outbox, 'refresh');
       }
-      if (swapped !== 'result') return;
+      if (!isSlot(swapped)) return;
       const ops = $('ops');
       if (ops) ops.contentWindow.location.reload();
-      const result = $('result');
-      if (result) result.scrollIntoView({ block: 'start', behavior: reduceMotion ? 'auto' : 'smooth' });
-      play(current());
+      const result = $(swapped);
+      // A main step shows its summary in place; only the other scenarios scroll down to their result.
+      const fromMore = event.detail.requestConfig && event.detail.requestConfig.elt.closest('.extras');
+      if (result && fromMore) result.scrollIntoView({ block: 'start', behavior: reduceMotion ? 'auto' : 'smooth' });
+      result?.focus({ preventScroll: true });
+      generation++;
+      const details = $('flow-details');
+      if (details) details.addEventListener('toggle', () => {
+        if (details.open) play(current());
+        else generation++;
+      });
     });
   })();
 </script>

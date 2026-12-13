@@ -6,6 +6,7 @@ import org.springframework.beans.factory.annotation.Value
 import org.springframework.stereotype.Controller
 import org.springframework.ui.Model
 import org.springframework.web.bind.annotation.GetMapping
+import org.springframework.web.bind.annotation.RequestParam
 import java.time.Clock
 import java.time.LocalDate
 import java.time.ZoneId
@@ -37,23 +38,38 @@ class OpsScreenController(
     private val zone: ZoneId = ZoneId.of(timeZone)
 
     @GetMapping("/", "/ops")
-    fun screen(model: Model): String {
+    fun screen(
+        model: Model,
+        @RequestParam(required = false) demoRun: String?,
+    ): String {
         val from = LocalDate.now(clock.withZone(zone))
         val to = from.plusDays(GRID_DAYS - 1)
         val dates = (0 until GRID_DAYS).map { from.plusDays(it) }
         model.addAttribute("dates", dates)
         model.addAttribute("grid", grid(opsQueryService.inventory(null, from, to).items, dates))
         model.addAttribute("metrics", opsQueryService.metrics())
-        model.addAttribute("alerts", opsQueryService.alerts())
-        model.addAttribute("zone", zone)
+        alertModel(model, demoRun)
         return "ops/index"
     }
 
     @GetMapping("/ops/alerts")
-    fun alerts(model: Model): String {
-        model.addAttribute("alerts", opsQueryService.alerts())
-        model.addAttribute("zone", zone)
+    fun alerts(
+        model: Model,
+        @RequestParam(required = false) demoRun: String?,
+    ): String {
+        alertModel(model, demoRun)
         return "ops/index :: alerts"
+    }
+
+    private fun alertModel(
+        model: Model,
+        demoRun: String?,
+    ) {
+        val alerts = opsQueryService.alerts(reservationPrefix = demoRun?.let { "$it-" })
+        model.addAttribute("alerts", alerts)
+        model.addAttribute("roomNames", opsQueryService.roomTypeNames(alerts))
+        model.addAttribute("demoRun", demoRun)
+        model.addAttribute("zone", zone)
     }
 
     private fun grid(

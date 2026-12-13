@@ -201,7 +201,7 @@ class OpsAlertQueryIntegrationTest(
             val response = api.get(path)
             assertEquals(200, response.status, path)
             val html = response.body.get("rawBody").stringValue()
-            assertTrue("오버부킹 알림 <small>(3건)</small>" in html, "$path: $html")
+            assertTrue("최근 오버부킹 알림" in html && "<small>3건</small>" in html, "$path: $html")
             listOf("N-0005", "N-0004", "N-0003").forEach { assertTrue(it in html, "$path lacks $it") }
             assertTrue("hx-trigger=\"every 5s\"" in html, "$path: the alert list must reload itself")
         }

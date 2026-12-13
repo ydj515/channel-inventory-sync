@@ -134,7 +134,7 @@ class DemoConsoleService(
                     { origin -> sender.create(channels[n % channels.size], reservationId(tag, n), date, origin) }
                 },
             )
-        }
+        }.copy(demoRun = tag)
     }
 
     private fun mixedTypes(tag: String): ScenarioRun {

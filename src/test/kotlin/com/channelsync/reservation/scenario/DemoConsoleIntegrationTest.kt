@@ -197,7 +197,7 @@ class DemoConsoleIntegrationTest(
         ALL_CHANNELS.forEach { channel ->
             assertTrue("demo/channels/$channel/fault?enabled=true" in html, "fault switch of $channel")
         }
-        assertTrue("src=\"/ops\"" in html, "ops screen next to the console")
+        assertTrue("src=\"/ops\"" in html, "expandable ops screen")
 
         val date = unusedDate()
         val fragment = api.post("demo/scenarios/notify-oversell")
@@ -205,12 +205,16 @@ class DemoConsoleIntegrationTest(
         val result = fragment.rawBody()
         assertTrue(date.toString() in result, "stay date in the result")
         assertTrue("CONFIRMED" in result, "results in the result")
+        assertTrue("예약 5건 보내기" in html, "primary scenario")
+        assertEquals(2, Regex("<i class=\"ok\"").findAll(result).count(), "two reservations within inventory")
+        assertEquals(3, Regex("<i class=\"oversold\"").findAll(result).count(), "three overbooked reservations")
         val sent = fixture.ledgerEntries(DELUXE_DOUBLE).filter { it.stayDate == date }
         assertEquals(5, sent.size, "notices sent")
         sent.forEach { entry ->
             assertTrue("<td class=\"id\">${entry.channelReservationId}</td>" in result, "log row of $entry")
         }
         assertEquals(5, Regex("<td class=\"id\">").findAll(result).count(), "log rows")
+        assertStepSummaries(result)
 
         // The data the flow animation replays reads as JSON, with the path of every request.
         val flow = JsonMapper.shared().readTree(assertNotNull(FLOW_DATA.find(result), "flow data").groupValues[1])
@@ -235,6 +239,41 @@ class DemoConsoleIntegrationTest(
 
         assertEquals(404, api.post("demo/scenarios/no-such-scenario").status, "button of no scenario")
         assertEquals(404, api.post("demo/api/scenarios/no-such-scenario").status, "run of no scenario")
+    }
+
+    /** The summary of each main step: expected from the rooms left before, actual from the answers and the ledger. */
+    private fun assertStepSummaries(result: String) {
+        assertTrue("id=\"result-notify\"" in result, "the summary goes into its own step")
+        assertTrue("hx-swap-oob=\"true\"" in result, "swapped into the step out of band")
+        assertEquals(3, Regex("class=\"metric match\"").findAll(result).count(), "checks that hold: $result")
+        assertTrue("mismatch" !in result, "no check that fails")
+        assertTrue("<b>-3</b>" in result, "rooms left after the run, read from the ledger row")
+
+        val burst = api.post("demo/scenarios/pre-reserve-burst").rawBody()
+        assertTrue("id=\"result-pre\"" in burst, "the burst summary goes into the first step")
+        assertEquals(3, Regex("class=\"metric match\"").findAll(burst).count(), "checks of the burst: $burst")
+        assertEquals(8, Regex("<i class=\"refused\"").findAll(burst).count(), "refused by the burst")
+    }
+
+    @Test
+    fun `시연 콘솔 화면에서 운영 화면으로 이동하면 이번 실행의 초과 예약과 후보를 표시`() {
+        val result = api.post("demo/scenarios/notify-oversell").rawBody()
+        val link = assertNotNull(Regex("""href="/ops\?demoRun=([^"]+)"""").find(result), "scoped ops link")
+        val batch = link.groupValues[1]
+        val expected = fixture.alerts().map { it.channelReservationId }
+        assertEquals(3, expected.size)
+        val later = run("notify-oversell").paths("OVERSOLD")
+        assertEquals(3, later.size)
+
+        listOf("ops", "ops/alerts").forEach { path ->
+            val page = api.get("$path?demoRun=$batch")
+            assertEquals(200, page.status)
+            val html = page.rawBody()
+            expected.forEach { assertTrue(it in html, "missing reservation $it") }
+            later.forEach { assertTrue(it.channelReservationId !in html, "mixed in a later run") }
+            assertTrue("Junior Suite" in html && "최소 잔여 3실" in html, "current candidate and quantity")
+            assertTrue("hx-get=\"/ops/alerts?demoRun=$batch\"" in html, "polling keeps this run")
+        }
     }
 
     @Test

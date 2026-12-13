@@ -65,6 +65,11 @@ data class RunView(
     val title: String,
     val run: ScenarioRun,
     val rows: List<RequestRow>,
+    val pathCounts: Map<String, Int>,
+    /** Id of the element the page swaps this run into. */
+    val slot: String,
+    /** Expected against actual for the two main steps; empty for the other scenarios. */
+    val checks: List<StepCheck>,
     val slowestMs: String?,
     val fastestMs: String?,
     /** Whether the finish times spread out enough to show the requests queueing, rather than finishing together. */
@@ -106,6 +111,9 @@ fun runView(
         title = title,
         run = run,
         rows = rows,
+        pathCounts = rows.groupingBy { it.pathLabel }.eachCount(),
+        slot = resultSlot(run.scenario),
+        checks = stepChecks(run),
         slowestMs = elapsed.maxOrNull()?.let(::oneDecimal),
         fastestMs = elapsed.minOrNull()?.let(::oneDecimal),
         finishedInTurn = spread >= QUEUED_SPREAD * span,
