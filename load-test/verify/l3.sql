@@ -9,6 +9,10 @@
 --                            modulo 5 exactly once (request i % 5 == 4 repeats key i - 2), so a resend
 --                            must be CONFIRMED exactly when its key is confirmed in the database.
 --   total                    rooms per stay date
+--   k6_requests              requests k6 sent
+--
+-- Table k6_result (load-test/run.sh, from the RESULT lines of l3.js): one row per response with the
+-- key, first or resend, and the result.
 --   k6_4xx, k6_5xx, k6_transport_errors
 
 WITH nights AS (
@@ -62,6 +66,40 @@ checks (check_name, expected, actual) AS (
     UNION ALL
     SELECT '재전송 SOLD_OUT 수 = 재전송 수 - 재전송 확정 수', :k6_resends::bigint - :k6_resend_confirmed::bigint,
            :k6_resend_sold_out::bigint
+    UNION ALL
+    SELECT '스냅샷 행이 없는 (날짜, 차감 버전, 대상 채널) 조합 수', 0,
+           (SELECT count(*)
+              FROM room_inventory i
+             CROSS JOIN generate_series(1, i.version) AS v (version)
+             CROSS JOIN channel c
+             WHERE NOT EXISTS (SELECT 1 FROM outbox_delivery o
+                                WHERE o.event_type = 'INVENTORY_SNAPSHOT' AND o.target_channel = c.code
+                                  AND o.room_type_id = i.room_type_id AND o.stay_date = i.stay_date
+                                  AND o.version = v.version))
+    UNION ALL
+    SELECT '잔여가 GREATEST(total - 버전, 0)과 다른 스냅샷 행 수', 0,
+           (SELECT count(*)
+              FROM outbox_delivery o
+              JOIN room_inventory i ON i.room_type_id = o.room_type_id AND i.stay_date = o.stay_date
+             WHERE o.event_type = 'INVENTORY_SNAPSHOT' AND o.available <> greatest(i.total - o.version, 0))
+    UNION ALL
+    SELECT 'k6 결과 기록 수 = 요청 수', :k6_requests::bigint, (SELECT count(*) FROM k6_result)
+    UNION ALL
+    SELECT '첫 전송과 재전송의 결과가 다른 키 수', 0,
+           (SELECT count(*) FROM (SELECT channel_reservation_id FROM k6_result
+                                   GROUP BY channel_reservation_id HAVING count(DISTINCT result) > 1) AS k)
+    UNION ALL
+    SELECT '확정 응답을 받았는데 DB 확정 예약이 없는 키 수', 0,
+           (SELECT count(DISTINCT k.channel_reservation_id) FROM k6_result k
+             WHERE k.result = 'CONFIRMED'
+               AND NOT EXISTS (SELECT 1 FROM reservation r
+                                WHERE r.status = 'CONFIRMED' AND r.channel_reservation_id = k.channel_reservation_id))
+    UNION ALL
+    SELECT 'DB 확정 예약인데 확정 응답을 받지 못한 키 수', 0,
+           (SELECT count(*) FROM reservation r
+             WHERE r.status = 'CONFIRMED'
+               AND NOT EXISTS (SELECT 1 FROM k6_result k
+                                WHERE k.result = 'CONFIRMED' AND k.channel_reservation_id = r.channel_reservation_id))
     UNION ALL
     SELECT '4xx 응답 수', 0, :k6_4xx::bigint
     UNION ALL

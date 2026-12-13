@@ -9,9 +9,15 @@
 -- TRUNCATE is a load-test-only shortcut on the local database. Application code never deletes
 -- reservation rows (rule 6).
 
+-- The delivery ids go on from the last run: a publisher batch still in flight from an earlier run must
+-- not mark a new row of the same id delivered. The other ids start again at 1.
+SELECT nextval(pg_get_serial_sequence('outbox_delivery', 'id')) AS next_delivery_id \gset
+
 TRUNCATE TABLE outbox_delivery, reservation_stay_date, reservation, room_inventory,
                channel, room_type, property
 RESTART IDENTITY;
+
+SELECT setval(pg_get_serial_sequence('outbox_delivery', 'id'), :next_delivery_id, false) AS next_delivery_id;
 
 -- The same reference data as the integration tests (DatabaseFixture.reset).
 INSERT INTO property (code, name) VALUES ('GN', 'Gangnam');

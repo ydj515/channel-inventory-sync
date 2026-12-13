@@ -68,6 +68,22 @@ checks (check_name, expected, actual) AS (
     SELECT '숙박일마다 한 번씩 차감되지 않은 확정 예약 수', 0,
            (SELECT count(*) FROM nights WHERE deducted_dates <> nights OR stay_dates <> nights)
     UNION ALL
+    SELECT '스냅샷 행이 없는 (날짜, 차감 버전, 대상 채널) 조합 수', 0,
+           (SELECT count(*)
+              FROM room_inventory i
+             CROSS JOIN generate_series(1, i.version) AS v (version)
+             CROSS JOIN channel c
+             WHERE NOT EXISTS (SELECT 1 FROM outbox_delivery o
+                                WHERE o.event_type = 'INVENTORY_SNAPSHOT' AND o.target_channel = c.code
+                                  AND o.room_type_id = i.room_type_id AND o.stay_date = i.stay_date
+                                  AND o.version = v.version))
+    UNION ALL
+    SELECT '잔여가 GREATEST(total - 버전, 0)과 다른 스냅샷 행 수', 0,
+           (SELECT count(*)
+              FROM outbox_delivery o
+              JOIN room_inventory i ON i.room_type_id = o.room_type_id AND i.stay_date = o.stay_date
+             WHERE o.event_type = 'INVENTORY_SNAPSHOT' AND o.available <> greatest(i.total - o.version, 0))
+    UNION ALL
     SELECT '4xx 응답 수', 0, :k6_4xx::bigint
     UNION ALL
     SELECT '5xx 응답 수', 0, :k6_5xx::bigint

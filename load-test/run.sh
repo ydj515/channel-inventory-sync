@@ -29,6 +29,7 @@ APP_LOG="${APP_LOG:-$ROOT/build/load-test/app.log}"
 BLOCK_P95_LIMIT_MS="${BLOCK_P95_LIMIT_MS:-5000}"
 
 K6_ENV=()
+K6_ARGS=()
 case "$SCENARIO" in
   L1 | L3) DATES=2 TOTAL=100 DURATION_SECONDS=30 ;;
   L1B) DATES=2 TOTAL=100 DURATION_SECONDS=2 K6_ENV=(-e REQUESTS=5000 -e DURATION_SECONDS=2 -e PRE_ALLOCATED_VUS=1500) ;;
@@ -40,6 +41,10 @@ lower="$(echo "${SCENARIO%B}" | tr '[:upper:]' '[:lower:]')"
 
 RESULT_DIR="${RESULT_ROOT:-$LOAD/results}/$SCENARIO-$(date '+%Y%m%d-%H%M%S')"
 mkdir -p "$RESULT_DIR"
+# L3 logs one line per response; the raw console stays out of the results, only its RESULT lines are kept.
+CONSOLE_LOG="$(mktemp)"
+trap 'rm -f "$CONSOLE_LOG"' EXIT
+[[ "$SCENARIO" == L3 ]] && K6_ARGS=(--console-output="$CONSOLE_LOG")
 
 psql_db() {
   docker compose -f "$ROOT/compose.yaml" exec -T postgres \
@@ -84,7 +89,7 @@ sampler=$!
 
 echo "== k6 $SCENARIO"
 set +e
-k6 run --quiet -e BASE_URL="$BASE_URL" -e FIRST_DATE="$FIRST_DATE" -e RESULT_DIR="$RESULT_DIR" \
+k6 run --quiet ${K6_ARGS[@]+"${K6_ARGS[@]}"} -e BASE_URL="$BASE_URL" -e FIRST_DATE="$FIRST_DATE" -e RESULT_DIR="$RESULT_DIR" \
   ${K6_ENV[@]+"${K6_ENV[@]}"} "$LOAD/$lower.js" 2>&1 | tee "$RESULT_DIR/k6-output.txt"
 k6_status=${PIPESTATUS[0]}
 set -e
@@ -121,14 +126,23 @@ echo "finished_at=$(date '+%Y-%m-%dT%H:%M:%S%z')" >> "$RESULT_DIR/env.txt"
 # shellcheck disable=SC1091
 source "$RESULT_DIR/k6-counts.env"
 
+# Per response results of L3 as a temporary table for the verify query: "<key> <send> <result>".
+grep -o 'msg="RESULT [^"]*"' "$CONSOLE_LOG" | sed -e 's/^msg="RESULT //' -e 's/"$//' > "$RESULT_DIR/k6-results.txt" || true
+PRELUDE="$RESULT_DIR/.prelude.sql"
+awk 'BEGIN { print "\\set QUIET on"; print "CREATE TEMP TABLE k6_result (channel_reservation_id text, send text, result text);" }
+     NF == 3 { printf "INSERT INTO k6_result VALUES (\x27%s\x27, \x27%s\x27, \x27%s\x27);\n", $1, $2, $3 }
+     END { print "\\set QUIET off" }' "$RESULT_DIR/k6-results.txt" > "$PRELUDE"
+[[ -s "$RESULT_DIR/k6-results.txt" ]] || rm -f "$RESULT_DIR/k6-results.txt"
+
 echo "== verify"
-psql_db -v first_date="$FIRST_DATE" -v total="$TOTAL" -v block_p95_limit_ms="$BLOCK_P95_LIMIT_MS" \
+cat "$PRELUDE" "$LOAD/verify/$lower.sql" | psql_db -v first_date="$FIRST_DATE" -v total="$TOTAL" -v block_p95_limit_ms="$BLOCK_P95_LIMIT_MS" \
   -v k6_requests="$K6_REQUESTS" -v k6_confirmed="$K6_CONFIRMED" -v k6_sold_out="$K6_SOLD_OUT" \
   -v k6_first_confirmed="${K6_FIRST_CONFIRMED:-0}" -v k6_body_mismatches="$K6_BODY_MISMATCHES" \
   -v k6_resends="${K6_RESENDS:-0}" -v k6_resend_confirmed="${K6_RESEND_CONFIRMED:-0}" \
   -v k6_resend_sold_out="${K6_RESEND_SOLD_OUT:-0}" \
   -v k6_4xx="$K6_4XX" -v k6_5xx="$K6_5XX" -v k6_transport_errors="$K6_TRANSPORT_ERRORS" \
-  -f - < "$LOAD/verify/$lower.sql" | tee "$RESULT_DIR/verify.txt"
+  -f - | tee "$RESULT_DIR/verify.txt"
+rm -f "$PRELUDE"
 
 # Every check row of a verify query ends with PASS or FAIL.
 failed_checks=$(grep -cE '\| FAIL$' "$RESULT_DIR/verify.txt" || true)
