@@ -11,6 +11,9 @@ spring:
 
 reservation:
   max-nights: ${RESERVATION_MAX_NIGHTS:30}
+  ops:
+    # Zone of the property: "today" of the ops screen's inventory grid and the times it shows.
+    time-zone: ${RESERVATION_OPS_TIME_ZONE:Asia/Seoul}
   deadlock-retry:
     max-attempts: ${RESERVATION_DEADLOCK_RETRY_MAX_ATTEMPTS:3}
   outbox:

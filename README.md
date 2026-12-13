@@ -45,7 +45,22 @@
 
 ## 실행 방법
 
-### 요구 사항
+### 앱과 운영 화면 (Docker만 필요)
+
+```bash
+docker compose up -d --wait
+```
+
+```bash
+demo/notify-overbooking.sh
+```
+
+- 첫 명령은 PostgreSQL과 앱을 띄웁니다. 앱 이미지는 `Dockerfile`이 컨테이너 안에서 빌드하므로 JDK가 없어도 됩니다. 앱은 DB가 healthy가 된 뒤 시작하고, `--wait`는 앱의 healthcheck(지표 조회 API가 200)까지 기다립니다.
+- 두 번째 명령은 "통보형 초과 감지와 알림" 상황을 만듭니다. compose DB를 시연 시작 상태로 초기화하고(예약, 재고, Outbox 행을 모두 지움), 잔여 2실인 내일 날짜에 통보형 통보 5건을 동시에 보냅니다.
+- 그 뒤 http://localhost:8080/ops 에서 알림 3건, 재고 격자, 감지·차단 지연을 봅니다. 알림 목록은 5초마다 새로 고칩니다.
+- `docker compose down`으로 내립니다. 데이터는 볼륨에 남습니다.
+
+### 테스트 (mise와 Docker 필요)
 
 - [mise](https://mise.jdx.dev/): JDK(Temurin 21)를 `mise.toml`과 `mise.lock`에 고정된 버전으로 설치합니다. Gradle은 wrapper를 씁니다.
 - Docker: 통합 테스트와 로컬 실행이 Testcontainers로 PostgreSQL을 띄웁니다.
@@ -69,9 +84,9 @@ mise run dev
 | `mise run verify` | 전체 품질 게이트. ktlint, detekt, 통합 테스트, Konsist, Kover(라인 80%, 분기 70%). CI도 같은 명령을 실행합니다. |
 | `mise run test` | 테스트만 실행 |
 | `mise run dev` | 일회용 PostgreSQL 컨테이너와 함께 앱을 `localhost:8080`에서 실행. 종료하면 데이터가 사라집니다. |
-| `mise run db:up`, `mise run db:down` | `compose.yaml`의 PostgreSQL만 띄우고 내림. 데이터는 볼륨에 남습니다. |
+| `mise run db:up`, `mise run db:down` | `compose.yaml`의 PostgreSQL만 띄움. 내릴 때는 앱 서비스도 함께 내림. 데이터는 볼륨에 남습니다. |
 
-mise 없이 실행하려면 JDK 21을 설치한 뒤 `./gradlew check`로 같은 검사를 돌릴 수 있습니다. 앱 컨테이너까지 포함한 `docker compose up` 실행은 [작업 06](tasks/06-ops-screen-and-run.md)에서 추가합니다.
+mise 없이 실행하려면 JDK 21을 설치한 뒤 `./gradlew check`로 같은 검사를 돌릴 수 있습니다.
 
 ## API
 
@@ -79,6 +94,9 @@ mise 없이 실행하려면 JDK 21을 설치한 뒤 `./gradlew check`로 같은 
 | --- | --- |
 | `POST /api/v1/channels/{channelCode}/reservations` | 예약 생성 |
 | `POST /api/v1/channels/{channelCode}/reservations/{channelReservationId}/cancel` | 예약 취소 |
+| `GET /api/v1/inventory?roomTypeCode=&from=&to=` | 재고 조회 (최대 31일) |
+| `GET /api/v1/ops/metrics` | 감지 지연, 차단 지연 지표 |
+| `GET /ops` | 운영 화면 (읽기 전용) |
 
 재고 기반 거절도 200으로 반환하고 결과는 본문의 `result`와 `reason`으로 구분합니다. 409는 확정된 키에 다른 페이로드가 온 경우에만 씁니다. 응답 형식, 오류 코드, 내부 이벤트는 [API 계약](docs/api-contract.md)에 있습니다.
 

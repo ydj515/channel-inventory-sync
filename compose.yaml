@@ -18,5 +18,37 @@ services:
     volumes:
       - postgres_data:/var/lib/postgresql/data
 
+  # The app of task 06: starts once the database is healthy. Open http://localhost:8080/ops and create
+  # demo data with demo/notify-overbooking.sh.
+  app:
+    build: .
+    image: channel-inventory-sync:local
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      # Local demo only: the reservation API has no authentication (a gateway is assumed), so the port is
+      # bound to this machine and not to every interface.
+      - "127.0.0.1:${APP_PORT:-8080}:8080"
+    environment:
+      DB_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-reservation}
+      DB_USERNAME: ${POSTGRES_USER:-reservation}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:-reservation}
+      RESERVATION_OPS_TIME_ZONE: ${TZ:-Asia/Seoul}
+      TZ: ${TZ:-Asia/Seoul}
+    healthcheck:
+      # The metrics query reads the database, so a 200 means the app and its connection both work.
+      # The runtime image has bash but no HTTP client, hence /dev/tcp.
+      test:
+        - CMD-SHELL
+        - >-
+          bash -c 'exec 3<>/dev/tcp/127.0.0.1/8080
+          && printf "GET /api/v1/ops/metrics HTTP/1.0\r\nHost: localhost\r\n\r\n" >&3
+          && head -n 1 <&3 | grep -q " 200 "'
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+
 volumes:
   postgres_data:

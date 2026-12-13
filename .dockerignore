@@ -1,0 +1,16 @@
+# Only the build scripts, the Gradle wrapper, config/ and src/main go into the image build.
+.git
+.gradle
+.kotlin
+.idea
+.vscode
+build
+src/test
+load-test
+docs
+tasks
+*.md
+.env
+.env.*
+mise.*.local.toml
+mise.local.toml
