@@ -64,6 +64,25 @@ class RowLock private constructor(
             ) { "Inventory of room type $roomTypeId on $stayDate is not open" }
 
         /**
+         * Locks the inventory rows of [roomTypeId] on every one of [stayDates] in one new transaction,
+         * in ascending date order. [release] lets every request that waits on any of them go at once.
+         *
+         * @throws IllegalStateException when one of the dates is not open
+         */
+        fun onInventoryDates(
+            dataSource: DataSource,
+            roomTypeId: Long,
+            stayDates: List<LocalDate>,
+        ): RowLock =
+            acquire(
+                dataSource,
+                stayDates.sorted().map { stayDate ->
+                    "SELECT 1 FROM room_inventory WHERE room_type_id = ? AND stay_date = ? FOR UPDATE" to
+                        listOf(roomTypeId, stayDate)
+                },
+            ) { "Inventory of room type $roomTypeId is not open on every one of $stayDates" }
+
+        /**
          * Takes one room of [stayDate] in a new transaction and holds the row until [commit] or [release].
          *
          * Stands for another reservation whose deduction has not committed yet: a request that reaches
@@ -138,17 +157,26 @@ class RowLock private constructor(
             lockingSql: String,
             parameters: List<Any>,
             missingRow: () -> String,
+        ): RowLock = acquire(dataSource, listOf(lockingSql to parameters), missingRow)
+
+        /** Runs each locking statement in order in one new transaction; each one must return a row. */
+        private fun acquire(
+            dataSource: DataSource,
+            lockingStatements: List<Pair<String, List<Any>>>,
+            missingRow: () -> String,
         ): RowLock {
             val connection = dataSource.connection
             var acquired = false
             try {
                 connection.autoCommit = false
-                val locked =
-                    connection.prepareStatement(lockingSql).use { statement ->
-                        parameters.forEachIndexed { index, value -> statement.setObject(index + 1, value) }
-                        statement.executeQuery().use { it.next() }
-                    }
-                check(locked, missingRow)
+                lockingStatements.forEach { (lockingSql, parameters) ->
+                    val locked =
+                        connection.prepareStatement(lockingSql).use { statement ->
+                            parameters.forEachIndexed { index, value -> statement.setObject(index + 1, value) }
+                            statement.executeQuery().use { it.next() }
+                        }
+                    check(locked, missingRow)
+                }
                 val pid = connection.queryForString("SELECT pg_backend_pid()").toInt()
                 acquired = true
                 return RowLock(connection, pid)
