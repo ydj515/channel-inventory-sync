@@ -362,8 +362,8 @@ Outbox 전달 현황(JSON):
 ```
 
 - 대상 날짜는 `GN-DLX-DBL` 재고 스냅샷 가운데 가장 최근 행(id 기준)의 숙박일입니다. 스냅샷이 하나도 없으면 `stayDate`를 빼고, `targets`는 모두 0, `rows`는 빈 목록입니다.
-- `targets`는 `DIRECT`, `PARTNER`, `OTA_A`, `OTA_B`, `ALERT`(운영 알림) 순서로 늘 다섯 개이고, 그 날짜의 모든 행을 상태별로 셉니다. 운영 알림은 그 날짜에 묵는 `GN-DLX-DBL` 예약의 초과 알림입니다.
-- `rows`는 그 날짜의 행을 최신순(id 내림차순)으로 최대 20건 보여 줍니다. `channelCode`, `version`, `available`은 재고 스냅샷에만 있고 알림에는 없습니다. `nextRetryAt`과 `deliveredAt`은 값이 있을 때만 있습니다.
+- `targets`는 `DIRECT`, `PARTNER`, `OTA_A`, `OTA_B`, `ALERT`(운영 알림) 순서로 늘 다섯 개이고, 그 날짜 `GN-DLX-DBL`의 재고 스냅샷과 운영 알림을 모두 상태별로 셉니다. 운영 알림은 그 날짜에 묵는 `GN-DLX-DBL` 예약의 초과 알림입니다. 다른 날짜나 다른 객실 타입의 행은 넣지 않습니다.
+- `rows`는 같은 범위의 행을 최신순(id 내림차순)으로 최대 20건 보여 줍니다. `channelCode`, `version`, `available`은 재고 스냅샷에만 있고 알림에는 없습니다. `nextRetryAt`과 `deliveredAt`은 값이 있을 때만 있습니다.
 - `attemptCount`는 실패한 전송 횟수입니다. 재시도가 성공해도 늘지 않습니다. `SUPERSEDED`는 같은 채널에 더 새 버전이 있어 보내지 않고 끝낸 행입니다.
 - 집계와 행 목록은 잠금 없는 한 문장으로 읽어, 같은 순간의 상태입니다.
 

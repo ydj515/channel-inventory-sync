@@ -1,5 +1,6 @@
 package com.channelsync.reservation.scenario
 
+import com.channelsync.reservation.application.demo.service.OUTBOX_ROWS_SHOWN
 import com.channelsync.reservation.application.ops.service.OpsQueryService
 import com.channelsync.reservation.application.outbox.service.OutboxPublisher
 import com.channelsync.reservation.domain.reservation.model.ReservationStatus
@@ -441,23 +442,23 @@ class DemoConsoleIntegrationTest(
 
     @Test
     fun `시연 Outbox 전달 현황`() {
-        val empty = api.get("demo/api/outbox")
-        assertEquals(200, empty.status, "outbox before any run")
-        assertTrue(!empty.body.has("stayDate"), "no date before any snapshot: ${empty.body}")
+        assertOutboxEmpty()
+
+        // An earlier night, all delivered, that the panel must leave out once a later night is written.
+        val earlier = assertNotNull(run("notify-oversell").stayDate)
+        publisher.publishDueNow()
         assertEquals(
-            OUTBOX_TARGETS,
-            empty.body
-                .get("targets")
-                .elements()
-                .map { it.get("target").stringValue() },
+            earlier.toString(),
+            api
+                .get("demo/api/outbox")
+                .body
+                .get("stayDate")
+                ?.stringValue(),
         )
-        empty.body.get("targets").elements().forEach { target ->
-            OUTBOX_STATUSES.forEach { status -> assertEquals(0, target.get(status.lowercase()).intValue(), "$target") }
-        }
-        assertEquals(0, empty.body.get("rows").size(), "no row before any run")
 
         assertEquals(200, api.post("demo/api/channels/$OTA_B/fault?enabled=true").status, "fault on")
         val date = assertNotNull(run("notify-oversell").stayDate)
+        assertNotEquals(earlier, date, "the second run takes another night")
         publisher.publishDueNow()
 
         val failing = api.get("demo/api/outbox").body
@@ -475,20 +476,11 @@ class DemoConsoleIntegrationTest(
         }
         assertEquals(mapOf("PENDING" to 0, "FAILED" to 0, "DELIVERED" to 3, "SUPERSEDED" to 0), counts.getValue(ALERT))
 
-        val retried = failing.outboxRow(OTA_B, OVERSELL_NOTICES.toLong())
-        assertEquals("FAILED", retried.get("status").stringValue())
-        assertEquals("INVENTORY_SNAPSHOT", retried.get("eventType").stringValue())
-        assertEquals(0, retried.get("available").intValue(), "an oversold night is sent as 0")
-        assertEquals(1, retried.get("attemptCount").intValue(), "failed attempts of the row")
-        assertNotNull(retried.get("nextRetryAt")?.stringValue(), "a failed row waits for its retry")
-        assertNull(retried.get("deliveredAt"), "not delivered yet")
-        val alerts =
-            failing.get("rows").elements().filter { it.get("eventType").stringValue() == "OVERBOOKING_DETECTED" }
-        assertEquals(3, alerts.size, "the alerts of the date: $alerts")
-        assertTrue(alerts.none { it.has("channelCode") }, "an alert has no channel")
+        assertRowsOfFailingNight(failing)
 
         // The panel of the console page, as it polls the fragment.
-        assertTrue("hx-get=\"/demo/outbox\"" in api.get("demo").rawBody(), "the page polls the outbox panel")
+        val polling = Regex("""<section[^>]*id="outbox"[^>]*hx-get="/demo/outbox"[^>]*hx-trigger="every 2s[^"]*"""")
+        assertNotNull(polling.find(api.get("demo").rawBody()), "the page reads the outbox panel every 2 seconds")
         val panel = api.get("demo/outbox")
         assertEquals(200, panel.status, "outbox panel")
         assertEquals(1, panel.rawBody().outboxCell(OTA_B, "FAILED"), "failed of $OTA_B in the panel")
@@ -505,6 +497,46 @@ class DemoConsoleIntegrationTest(
         assertEquals(1, delivered.get("attemptCount").intValue(), "the failed attempt; a delivery is not counted")
         assertNotNull(delivered.get("deliveredAt")?.stringValue(), "delivered at")
         assertEquals(0, api.get("demo/outbox").rawBody().outboxCell(OTA_B, "FAILED"), "failed of $OTA_B in the panel")
+    }
+
+    /** Before any run: no date, five targets at 0, no row, and a panel without its count table. */
+    private fun assertOutboxEmpty() {
+        val empty = api.get("demo/api/outbox")
+        assertEquals(200, empty.status, "outbox before any run")
+        assertTrue(!empty.body.has("stayDate"), "no date before any snapshot: ${empty.body}")
+        assertEquals(
+            OUTBOX_TARGETS,
+            empty.body
+                .get("targets")
+                .elements()
+                .map { it.get("target").stringValue() },
+        )
+        empty.body.get("targets").elements().forEach { target ->
+            OUTBOX_STATUSES.forEach { status -> assertEquals(0, target.get(status.lowercase()).intValue(), "$target") }
+        }
+        assertEquals(0, empty.body.get("rows").size(), "no row before any run")
+        val emptyPanel = api.get("demo/outbox")
+        assertEquals(200, emptyPanel.status, "outbox panel before any run")
+        assertTrue("data-target=" !in emptyPanel.rawBody(), "no count table before any snapshot")
+    }
+
+    /** The rows while OTA_B fails: its latest snapshot waits for a retry, the alerts carry no snapshot fields. */
+    private fun assertRowsOfFailingNight(failing: JsonNode) {
+        val retried = failing.outboxRow(OTA_B, OVERSELL_NOTICES.toLong())
+        assertEquals("FAILED", retried.get("status").stringValue())
+        assertEquals("INVENTORY_SNAPSHOT", retried.get("eventType").stringValue())
+        assertEquals(0, retried.get("available").intValue(), "an oversold night is sent as 0")
+        assertEquals(1, retried.get("attemptCount").intValue(), "failed attempts of the row")
+        assertNotNull(retried.get("nextRetryAt")?.stringValue(), "a failed row waits for its retry")
+        assertNull(retried.get("deliveredAt"), "not delivered yet")
+        val alerts =
+            failing.get("rows").elements().filter { it.get("eventType").stringValue() == "OVERBOOKING_DETECTED" }
+        assertEquals(3, alerts.size, "the alerts of the date: $alerts")
+        assertTrue(alerts.none { it.has("channelCode") || it.has("version") || it.has("available") }, "$alerts")
+        // 4 channels x 5 snapshots and 3 alerts on the night: the newest 20, newest first.
+        val ids = failing.get("rows").elements().map { it.get("id").longValue() }
+        assertEquals(OUTBOX_ROWS_SHOWN, ids.size, "rows shown")
+        assertEquals(ids.sortedDescending(), ids, "newest first")
     }
 
     @Test
