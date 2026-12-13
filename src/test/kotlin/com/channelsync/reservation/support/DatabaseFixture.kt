@@ -6,6 +6,7 @@ import tools.jackson.databind.json.JsonMapper
 import java.time.Instant
 import java.time.LocalDate
 import java.time.OffsetDateTime
+import java.time.ZoneOffset
 
 const val PROPERTY_CODE = "GN"
 
@@ -467,6 +468,57 @@ class DatabaseFixture(
             .param("version", version)
             .query(Long::class.java)
             .single()
+
+    /**
+     * Overwrites when the reservation under the key was received and detected, so that a test knows its
+     * detection delay exactly.
+     */
+    fun setDetectionTimes(
+        channel: String,
+        channelReservationId: String,
+        receivedAt: Instant,
+        detectedAt: Instant,
+    ) {
+        val updated =
+            jdbcClient
+                .sql(
+                    """
+                    UPDATE reservation SET received_at = :receivedAt, detected_at = :detectedAt
+                     WHERE channel = :channel AND channel_reservation_id = :channelReservationId AND overbooked
+                    """.trimIndent(),
+                ).param("receivedAt", OffsetDateTime.ofInstant(receivedAt, ZoneOffset.UTC))
+                .param("detectedAt", OffsetDateTime.ofInstant(detectedAt, ZoneOffset.UTC))
+                .param("channel", channel)
+                .param("channelReservationId", channelReservationId)
+                .update()
+        check(updated == 1) { "No overbooked reservation $channel/$channelReservationId" }
+    }
+
+    /** Overwrites the delivery time of a delivered snapshot row, so that a test knows its blocking delay. */
+    fun setSnapshotDeliveredAt(
+        targetChannel: String,
+        roomTypeCode: String,
+        stayDate: LocalDate,
+        version: Long,
+        deliveredAt: Instant,
+    ) {
+        val updated =
+            jdbcClient
+                .sql(
+                    """
+                    UPDATE outbox_delivery SET delivered_at = :deliveredAt
+                     WHERE event_type = 'INVENTORY_SNAPSHOT' AND status = 'DELIVERED'
+                       AND target_channel = :targetChannel AND room_type_id = :roomTypeId
+                       AND stay_date = :stayDate AND version = :version
+                    """.trimIndent(),
+                ).param("deliveredAt", OffsetDateTime.ofInstant(deliveredAt, ZoneOffset.UTC))
+                .param("targetChannel", targetChannel)
+                .param("roomTypeId", roomTypeId(roomTypeCode))
+                .param("stayDate", stayDate)
+                .param("version", version)
+                .update()
+        check(updated == 1) { "No delivered snapshot $targetChannel/$roomTypeCode/$stayDate/v$version" }
+    }
 
     /** All outbox rows, snapshots and ops alerts alike. */
     fun outboxRowCount(): Int =

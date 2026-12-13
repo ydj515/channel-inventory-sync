@@ -204,12 +204,64 @@ Outbox 이벤트 유형은 `OVERBOOKING_DETECTED`이고, 통보형 예약 1건�
 
 ## 조회 API
 
-작업 06에서 구현하고 확정합니다. 지금은 이름만 정해 둡니다.
+두 API 모두 읽기만 하며 재고, 예약, Outbox를 바꾸지 않습니다(구현 규칙 11). 운영 화면도 같은 조회 서비스를 씁니다.
 
 | 엔드포인트 | 용도 |
 | --- | --- |
 | `GET /api/v1/inventory?roomTypeCode=&from=&to=` | 재고 현황 (설계 문서 "관리자 화면 제외, 재고 조회 API 하나") |
 | `GET /api/v1/ops/metrics` | 감지 지연, 차단 지연 지표 |
+
+### 재고 조회
+
+`from`, `to`(양 끝 포함)는 필수이고 `roomTypeCode`는 선택입니다. 기간 안에서 개방된 날짜(재고 행이 있는 날짜)만 돌려주며, 객실 타입 등급, 객실 타입 코드, 날짜 순으로 정렬합니다. 개방된 날짜가 없으면 `items`는 빈 배열입니다.
+
+```json
+{
+  "from": "2028-01-10",
+  "to": "2028-01-11",
+  "items": [
+    {
+      "roomTypeCode": "GN-DLX-DBL",
+      "roomTypeName": "Deluxe Double",
+      "grade": 2,
+      "stayDate": "2028-01-10",
+      "total": 2,
+      "sold": 3,
+      "available": 0,
+      "oversoldBy": 1,
+      "version": 3
+    }
+  ]
+}
+```
+
+- `available`은 `max(total - sold, 0)`, `oversoldBy`는 `max(sold - total, 0)`입니다. 채널에 보내는 스냅샷의 `available`과 같은 값이고, 초과된 날짜는 얼마나 넘었는지 따로 보입니다.
+
+| `code` | 상태 | 조건 |
+| --- | --- | --- |
+| `VALIDATION_FAILED` | 400 | `from` 또는 `to`가 없거나 `YYYY-MM-DD` 형식이 아님 |
+| `INVALID_DATE_RANGE` | 400 | `from > to`, 또는 양 끝 포함 31일을 넘는 기간 |
+| `UNKNOWN_ROOM_TYPE` | 400 | 등록되지 않은 `roomTypeCode` |
+
+### 지표 조회
+
+설계 문서 "운영 지표"의 감지 지연과 차단 지연을 부하 테스트([부하 테스트](load-test.md))와 같은 정의로 계산합니다.
+
+| 지표 | 표본 | 끝나는 시각 |
+| --- | --- | --- |
+| `detectionDelay` | 오버부킹 표시가 된 예약 1건 | 수신 시각(`received_at`)부터 감지 시각(`detected_at`)까지 |
+| `blockingDelay` | 감지된 예약 1건 x 초과(`OVERSOLD`) 날짜 1일 | 감지 시각부터, 모든 채널에 그 날짜의 잔여 0 스냅샷(초과가 생긴 버전 이상)이 처음 전달된 시각 중 가장 늦은 시각까지 |
+
+```json
+{
+  "detectionDelay": { "samples": 3, "pending": 0, "p50Ms": 30.0, "p95Ms": 57.0, "maxMs": 60.0 },
+  "blockingDelay": { "samples": 3, "pending": 3 }
+}
+```
+
+- `samples`는 표본 수, `pending`은 아직 끝나지 않은 표본 수입니다. 한 채널이라도 차단 스냅샷을 받지 못했으면 그 표본은 `pending`입니다. 감지 지연은 감지와 함께 끝나므로 `pending`이 항상 0입니다.
+- `p50Ms`, `p95Ms`, `maxMs`는 끝난 표본의 밀리초이고 소수 첫째 자리로 반올림합니다. 백분위는 PostgreSQL `percentile_cont`(선형 보간)입니다. 끝난 표본이 없으면 세 필드를 뺍니다.
+- `INVENTORY_NOT_OPEN` 날짜는 막을 재고 행이 없으므로 차단 지연 표본이 아닙니다.
 
 ## 시나리오별 기대 응답
 

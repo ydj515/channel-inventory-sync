@@ -43,7 +43,8 @@ data class ApiResponse(
 class ReservationApi(
     port: Int,
 ) {
-    private val channels = URI.create("http://localhost:$port/api/v1/channels/")
+    private val root = URI.create("http://localhost:$port/")
+    private val channels = root.resolve("api/v1/channels/")
     private val client: HttpClient = HttpClient.newBuilder().connectTimeout(CONNECT_TIMEOUT).build()
 
     fun create(
@@ -100,6 +101,9 @@ class ReservationApi(
                 .newBuilder(channels.resolve("${pathSegment(channelCode)}/reservations/$rawSegment/cancel"))
                 .POST(HttpRequest.BodyPublishers.noBody()),
         )
+
+    /** GET of [pathAndQuery] below the application root, e.g. `api/v1/ops/metrics`. Query values are sent as given. */
+    fun get(pathAndQuery: String): ApiResponse = send(HttpRequest.newBuilder(root.resolve(pathAndQuery)).GET())
 
     private fun send(request: HttpRequest.Builder): ApiResponse {
         val response = client.send(request.timeout(REQUEST_TIMEOUT).build(), HttpResponse.BodyHandlers.ofString())
