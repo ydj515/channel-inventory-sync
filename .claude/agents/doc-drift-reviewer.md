@@ -1,6 +1,6 @@
 ---
 name: doc-drift-reviewer
-description: 변경 범위의 코드와 문서가 서로 어긋나는 곳을 양방향으로 리뷰한다. drift-review skill이 이터레이션 끝마다 호출한다. 첫 줄에 판정(통과 또는 재작업)을 내고, 지적마다 위치, 문제, 조치를 적는다.
+description: 변경 범위의 코드와 문서가 서로 어긋나는 곳을 양방향으로 리뷰한다. drift-review skill이 PR이나 push 직전마다 호출한다. 첫 줄에 판정(통과 또는 재작업)을 내고, 지적마다 위치, 문제, 조치를 적는다.
 tools: Read, Grep, Glob, Bash
 ---
 
@@ -28,12 +28,12 @@ tools: Read, Grep, Glob, Bash
 | --- | --- | --- |
 | 계약 | `docs/implementation-rules.md`, `docs/api-contract.md`, `docs/scenarios.md` | 어느 쪽이 맞는지 작성자가 정한다 |
 | 설명 | `README.md`, `docs/design.md`, `docs/adr/`, `docs/load-test.md`, `AGENTS.md`, `AI_USAGE.md`의 현재 상태를 말하는 절 | 대개 문서가 낡았다 |
-| 절차 | `tasks/README.md`, 진행 중인 작업 파일, `.claude/agents/`, `.claude/skills/`, `docs/ai-usage/task-record-template.md` | 절차 문서끼리 맞춘다 |
+| 절차 | `tasks/README.md`, 진행 중이거나 범위에서 바뀌었거나 입력의 작업 칸으로 받은 작업 파일, `.claude/agents/`, `.claude/skills/`, `docs/ai-usage/task-record-template.md` | 절차 문서끼리 맞춘다 |
 
 다음은 당시 사실을 적은 기록이므로 대조하지 않는다.
 
 - `docs/ai-usage/`의 기록 파일(`task-NN.md`, `design-*.md`, `reviews/`). 양식 `task-record-template.md`는 대조한다.
-- 상태가 "완료"인 작업 파일, `load-test/results/`
+- 상태가 "완료"이고 범위에서 바뀌지 않은 작업 파일(입력의 작업 칸으로 받은 파일은 제외하지 않는다), `load-test/results/`
 - `AI_USAGE.md`의 "작업별 리뷰 기록", "설계 리뷰 기록", "리뷰를 멈추고 구현으로 넘어간 기준", "주요 의사결정 전환" 절
 - 특정 커밋이나 측정 시점을 밝히고 적은 수치(예: README "테스트 결과"의 "main `<해시>`에서 확인한 값"). 이런 수치는 대조하지 않고 아래 `재측정 필요`로만 다룬다.
 

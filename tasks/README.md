@@ -69,11 +69,11 @@
    - 작업 08부터는 작성자 지시로 Codex 리뷰와 Codex 반영 루프를 하지 않고 Claude 리뷰어 두 명만 실행합니다. 구현 커밋에서 훅이 리뷰를 시작하지 않게 그 커밋은 훅 없이 만듭니다(`git -c core.hooksPath=/dev/null commit`).
    - 리뷰 구성은 작업 기록의 "겹침" 열로 다시 판단합니다. 작업 02~03에서 Codex의 단독 지적이 0건이면 Claude 리뷰와 Codex 리뷰 중 하나만 남기고, 작업 02~04에서 spec-reviewer의 지적이 0건이면 이후 작업에서 뺍니다. 근거는 [의사결정 기록](../docs/ai-usage/design-conversation-log.md) "4. 구현 준비"에 있습니다.
 5. **기록** (AI 초안, 작성자 확인)
-   - 기록을 쓰기 전에 AI가 [drift-review](../.claude/skills/drift-review/SKILL.md)로 이번 작업의 변경과 문서가 어긋난 곳을 리뷰받고 고칩니다. 계약 문서와 코드 중 어느 쪽을 바꿀지 정해야 하는 지적은 고치지 않고 작성자에게 묻습니다. 결과는 작업 기록의 "diff 리뷰"에 doc-drift-reviewer 행으로 남깁니다.
    - [작업 기록 양식](../docs/ai-usage/task-record-template.md)으로 `docs/ai-usage/task-NN.md`를 만듭니다.
    - 작업 중 결정이 [의사결정 기록](../docs/ai-usage/design-conversation-log.md) "5. 구현" 장의 기준에 해당하면 그 장에 한 행을 추가합니다.
    - `AI_USAGE.md`의 "작업별 리뷰 기록" 표에 한 행(지적 수, 처리 결과, 반례 수, 테스트 수, 대표 결함)을 채우고, 이 파일의 상태를 "완료"로 바꿉니다.
-   - 기록까지 커밋한 뒤 작업 브랜치를 push하고 main 대상 PR을 엽니다. CI(`mise run ci`)가 통과하고 작성자가 확인하면 작성자가 머지 커밋으로 main에 합칩니다. 다음 작업은 그 뒤에 main에서 시작합니다. 스쿼시하면 의도된 실패 커밋과 구현 커밋의 짝이 이력에서 사라지므로 쓰지 않습니다.
+   - 기록까지 커밋한 뒤, push와 PR 전에 AI가 [drift-review](../.claude/skills/drift-review/SKILL.md)로 이번 작업의 변경과 문서가 어긋난 곳을 리뷰받고 고칩니다. 계약 문서와 코드 중 어느 쪽을 바꿀지 정해야 하는 지적은 고치지 않고 작성자에게 묻습니다. 결과는 작업 기록의 "diff 리뷰"에 doc-drift-reviewer 행으로 더하고, 지적이 있었으면 `AI_USAGE.md` "작업별 리뷰 기록" 행의 Claude 지적 수와 처리 결과도 고쳐 고친 것과 함께 커밋합니다.
+   - 그다음 작업 브랜치를 push하고 main 대상 PR을 엽니다. CI(`mise run ci`)가 통과하고 작성자가 확인하면 작성자가 머지 커밋으로 main에 합칩니다. 다음 작업은 그 뒤에 main에서 시작합니다. 스쿼시하면 의도된 실패 커밋과 구현 커밋의 짝이 이력에서 사라지므로 쓰지 않습니다.
 
 ## 마무리
 
@@ -81,7 +81,7 @@
 
 - **통합 검증** (AI 실행, 작성자 확인): main에서 `mise run verify`가 통과하는지 확인합니다.
 - **반례 테스트** (작성자): 작업 파일의 반례를 최종 코드에 다시 넣어 해당 테스트가 여전히 실패하는지 확인하고 되돌립니다. 뒤 작업의 변경으로 앞 작업의 테스트가 판별력을 잃지 않았는지 봅니다.
-- **문서 정리** (AI 초안, 작성자 확인): [구현 규칙](../docs/implementation-rules.md) 머리말대로 규칙별 결정 근거를 `docs/adr/`로 나누고, 문서가 구현과 어긋난 곳을 고칩니다. 마무리 중 수정 한 묶음을 끝낼 때마다 [drift-review](../.claude/skills/drift-review/SKILL.md)로 어긋난 곳을 찾습니다. 묶음을 이미 커밋한 뒤라면 그 커밋 범위를 인자로 줍니다.
+- **문서 정리** (AI 초안, 작성자 확인): [구현 규칙](../docs/implementation-rules.md) 머리말대로 규칙별 결정 근거를 `docs/adr/`로 나누고, 문서가 구현과 어긋난 곳을 고칩니다. 마무리 중에는 main에 push하기 전마다 [drift-review](../.claude/skills/drift-review/SKILL.md)로 push할 커밋(`origin/main..HEAD`)의 어긋난 곳을 찾습니다.
 - **제출 문서** (AI 초안, 작성자 확인): README를 평가 항목(문제 정의, 범위 판단, 구현과 검증, AI 활용과 검토) 순서의 제출 문서로 정리합니다. 평가자가 링크를 따라가지 않아도 핵심 사실과 수치를 README에서 볼 수 있게 하고, 수치는 이 시점에 다시 셉니다. 처음에는 `docs/summary.md`로 따로 두었으나 README와 내용이 겹쳐 README로 합쳤습니다.
 - **회고** (작성자): 작업 기록의 "마주한 문제와 대응"을 모아 계획과 달라진 점, 다시 한다면 바꿀 점을 README의 회고 절로 씁니다.
 - **새 환경 재현** (작성자): 새 위치에 clone한 뒤 README 명령만으로 재현되는지 확인합니다.

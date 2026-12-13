@@ -34,7 +34,7 @@
 
 ## diff 리뷰
 
-리뷰는 서로의 결과를 보지 않게 따로 실행합니다. 재작업 판정을 받아 다시 리뷰했다면 회차마다 행을 추가합니다. Claude 리뷰어의 행은 출력 머리말(판정, 건수, 검사 범위, 검사 안 됨)을 그대로 옮깁니다. doc-drift-reviewer 행은 기록 단계 전에 [drift-review](../../.claude/skills/drift-review/SKILL.md)로 실행한 결과입니다. spec-reviewer의 "계약 미정"과 doc-drift-reviewer의 "재측정 필요"가 "없음"이 아니면 표 아래에 적습니다.
+리뷰는 서로의 결과를 보지 않게 따로 실행합니다. 재작업 판정을 받아 다시 리뷰했다면 회차마다 행을 추가합니다. Claude 리뷰어의 행은 출력 머리말(판정, 건수, 검사 범위, 검사 안 됨)을 그대로 옮깁니다. doc-drift-reviewer 행은 기록을 커밋한 뒤 PR을 열기 직전에 [drift-review](../../.claude/skills/drift-review/SKILL.md)로 실행한 결과입니다. spec-reviewer의 "계약 미정"과 doc-drift-reviewer의 "재측정 필요"가 "없음"이 아니면 표 아래에 적습니다.
 
 | 리뷰어 | 회차 | 판정 | 심각 / 중요 / 제안 | 검사 범위 | 검사 안 됨 |
 | --- | --- | --- | --- | --- | --- |
