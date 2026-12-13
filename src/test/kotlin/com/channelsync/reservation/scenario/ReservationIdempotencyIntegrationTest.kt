@@ -142,6 +142,10 @@ class ReservationIdempotencyIntegrationTest(
     /**
      * Two pre-reserve channels use the same reservation number for different dates. The key is the
      * pair (channel, number), so the cancel of one channel must neither find nor touch the other one.
+     *
+     * Both channels cancel, the one created first (DIRECT) and then the one created last (PARTNER): an
+     * implementation that looks the number up without the channel and happens to take the oldest or
+     * the newest row passes one of the two cancels, never both.
      */
     @Test
     fun `채널 간 같은 예약번호`() {
@@ -165,6 +169,20 @@ class ReservationIdempotencyIntegrationTest(
         assertEquals(partnerInventory, fixture.inventory(DELUXE_DOUBLE, partnerDate))
         assertEquals(partnerSnapshots, fixture.snapshots().filter { it.stayDate == partnerDate })
         STAY.forEach { assertEquals(SOLD_BEFORE, fixture.inventory(DELUXE_DOUBLE, it)?.sold) }
+
+        val directInventory = STAY.map { fixture.inventory(DELUXE_DOUBLE, it) }
+        val directSnapshots = fixture.snapshots().filter { it.stayDate in STAY }
+
+        assertOk(
+            cancelledBody(PARTNER, partner.channelReservationId, stored = partner),
+            api.cancel(PARTNER, partner.channelReservationId),
+        )
+
+        assertEquals("CANCELLED", fixture.reservation(PARTNER, partner.channelReservationId)?.status)
+        assertEquals("CANCELLED", fixture.reservation(DIRECT, direct.channelReservationId)?.status)
+        assertEquals(SOLD_BEFORE, fixture.inventory(DELUXE_DOUBLE, partnerDate)?.sold)
+        assertEquals(directInventory, STAY.map { fixture.inventory(DELUXE_DOUBLE, it) })
+        assertEquals(directSnapshots, fixture.snapshots().filter { it.stayDate in STAY })
     }
 
     /**
