@@ -43,24 +43,44 @@ class OutboxPublisher(
      * superseded, or failed with a retry time after [now]), so the poll ends when a read comes back empty.
      * Rows committed with an id above the highest one at the start are left for the next poll, so that the
      * poll ends while reservations keep coming in and the next one comes round to the failed rows again.
+     *
+     * Only the ids of the last batch are kept, to see that a row handled once is not due again: memory
+     * does not grow with the backlog.
      */
     fun publishDue(now: Instant) {
         val upTo = deliveries.lastId()
-        val handled = HashSet<Long>()
+        var previous: Set<Long> = emptySet()
         while (true) {
             val batch = deliveries.due(now, upTo, batchSize)
             if (batch.isEmpty()) return
-            check(batch.any { it.id !in handled }) { "Rows ${batch.map { it.id }} stayed due after this poll" }
-            batch.filter { handled.add(it.id) }.forEach { publish(it, now, upTo) }
+            check(batch.none { it.id in previous }) { "Rows ${batch.map { it.id }} stayed due once published" }
+            batch.forEach { publish(it, now, upTo) }
+            previous = batch.mapTo(HashSet()) { it.id }
         }
     }
 
+    /**
+     * A snapshot with a higher version of its key is superseded and not sent, whenever that version was
+     * committed: the channel must not get a remainder that is already stale. The latest version is sent in
+     * its place; if it was committed after the poll started it is beyond the batches, so it is sent now
+     * rather than a poll later. A key that keeps changing thus still gets a snapshot in every poll.
+     */
     private fun publish(
         delivery: OutboxDelivery,
         now: Instant,
         upTo: Long,
     ) {
-        if (delivery is SnapshotDelivery && deliveries.supersedeIfOutdated(delivery.id, upTo)) return
+        if (delivery is SnapshotDelivery && deliveries.supersedeIfOutdated(delivery.id)) {
+            deliveries.latestDueOf(delivery.id, now)?.takeIf { it.id > upTo }?.let { deliver(it, now) }
+        } else {
+            deliver(delivery, now)
+        }
+    }
+
+    private fun deliver(
+        delivery: OutboxDelivery,
+        now: Instant,
+    ) {
         try {
             send(delivery)
         } catch (

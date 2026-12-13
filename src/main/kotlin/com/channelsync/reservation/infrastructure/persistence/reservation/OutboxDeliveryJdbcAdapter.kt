@@ -21,6 +21,10 @@ import java.time.ZoneOffset
 
 private val PAYLOAD_READER: JsonMapper = JsonMapper.shared()
 
+private const val DELIVERY_COLUMNS =
+    "o.id, o.event_type, o.attempt_count, o.target_channel, rt.code AS room_type_code, " +
+        "o.stay_date, o.available, o.version, o.payload::text AS payload"
+
 /**
  * Each method is one statement in auto-commit: nothing here runs inside a transaction that would stay
  * open while the publisher calls a channel.
@@ -44,8 +48,7 @@ class OutboxDeliveryJdbcAdapter(
         jdbcClient
             .sql(
                 """
-                SELECT o.id, o.event_type, o.attempt_count, o.target_channel, rt.code AS room_type_code,
-                       o.stay_date, o.available, o.version, o.payload::text AS payload
+                SELECT $DELIVERY_COLUMNS
                   FROM outbox_delivery o
                   LEFT JOIN room_type rt ON rt.id = o.room_type_id
                  WHERE o.status IN ('PENDING', 'FAILED')
@@ -60,10 +63,7 @@ class OutboxDeliveryJdbcAdapter(
             .query { rs, _ -> rs.toDeliveryOrUnreadable() }
             .list()
 
-    override fun supersedeIfOutdated(
-        id: Long,
-        upTo: Long,
-    ): Boolean =
+    override fun supersedeIfOutdated(id: Long): Boolean =
         jdbcClient
             .sql(
                 """
@@ -79,12 +79,37 @@ class OutboxDeliveryJdbcAdapter(
                             AND higher.room_type_id = o.room_type_id
                             AND higher.stay_date = o.stay_date
                             AND higher.version > o.version
-                            AND higher.id <= :upTo
                        )
                 """.trimIndent(),
             ).param("id", id)
-            .param("upTo", upTo)
             .update() == 1
+
+    override fun latestDueOf(
+        id: Long,
+        now: Instant,
+    ): OutboxDelivery? =
+        jdbcClient
+            .sql(
+                """
+                SELECT $DELIVERY_COLUMNS
+                  FROM outbox_delivery base
+                  JOIN outbox_delivery o
+                    ON o.event_type = 'INVENTORY_SNAPSHOT'
+                   AND o.target_channel = base.target_channel
+                   AND o.room_type_id = base.room_type_id
+                   AND o.stay_date = base.stay_date
+                  LEFT JOIN room_type rt ON rt.id = o.room_type_id
+                 WHERE base.id = :id
+                   AND o.status IN ('PENDING', 'FAILED')
+                   AND (o.status = 'PENDING' OR o.next_retry_at <= :now)
+                 ORDER BY o.version DESC
+                 LIMIT 1
+                """.trimIndent(),
+            ).param("id", id)
+            .param("now", now.atOffset(ZoneOffset.UTC))
+            .query { rs, _ -> rs.toDeliveryOrUnreadable() }
+            .optional()
+            .orElse(null)
 
     override fun markDelivered(id: Long) {
         jdbcClient

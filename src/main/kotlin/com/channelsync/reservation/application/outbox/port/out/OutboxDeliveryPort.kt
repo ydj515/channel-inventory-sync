@@ -33,16 +33,21 @@ interface OutboxDeliveryPort {
 
     /**
      * Ends the snapshot row [id] as `SUPERSEDED` when its channel has a higher version of the same room
-     * type and night, in any state. Another channel's rows do not count (rule 9). Only rows up to [upTo]
-     * count: a higher version committed after the poll started is left to the next poll, so it must not
-     * end the version this poll can still send.
+     * type and night, in any state and whenever it was committed. Another channel's rows do not count
+     * (rule 9).
      *
      * @return whether the row was superseded
      */
-    fun supersedeIfOutdated(
+    fun supersedeIfOutdated(id: Long): Boolean
+
+    /**
+     * The highest version of the key of snapshot row [id] that is due at [now], if any: the row to send in
+     * place of one that was superseded.
+     */
+    fun latestDueOf(
         id: Long,
-        upTo: Long,
-    ): Boolean
+        now: Instant,
+    ): OutboxDelivery?
 
     /** Records that the channel took row [id], with the database time of now as its delivery time. */
     fun markDelivered(id: Long)

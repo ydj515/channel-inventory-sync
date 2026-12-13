@@ -134,13 +134,13 @@ class SyncNoLossIntegrationTest(
     }
 
     /**
-     * Version 2 of a key is committed while a poll runs, after the poll fixed its upper bound. It does
-     * not end version 1 in that poll: version 1 is sent, and version 2 follows in the next poll. Were it
-     * otherwise, a key that keeps changing could have every version superseded by one the poll cannot
-     * send yet, and the channel would keep an old remainder.
+     * Version 2 of a key is committed while a poll runs, after the poll fixed its upper bound. Version 1
+     * is superseded and not sent, since its remainder is already stale; version 2 is sent in its place in
+     * the same poll, although it is beyond the bound. Neither a stale remainder reaches the channel nor
+     * does a key that keeps changing go without a snapshot for a poll.
      */
     @Test
-    fun `동기화 무유실 (2) 발행기를 멈춘 상태에서 커밋 후 기동 (폴링 중에 커밋된 같은 키의 상위 버전은 이번 폴링의 발행을 막지 않음)`() {
+    fun `동기화 무유실 (2) 발행기를 멈춘 상태에서 커밋 후 기동 (폴링 중에 커밋된 같은 키의 상위 버전을 낡은 버전 대신 같은 폴링에서 발행)`() {
         openNights(NIGHT)
         confirm(CreateRequest("D-0001", DELUXE_DOUBLE, NIGHT, SECOND_NIGHT))
         val newer = mutableListOf<Long>()
@@ -154,14 +154,9 @@ class SyncNoLossIntegrationTest(
 
         val older = fixture.deliveries().single { it.targetChannel == OTA_A && it.version == 1L }
         assertTrue(newer.single() > older.id, "version 2 was committed during the poll")
-        assertEquals(DELIVERED, older.status, "$older")
-        assertEquals(snapshot(OTA_A, NIGHT, available = TOTAL - 1, version = 1), held(OTA_A, NIGHT))
-        assertEquals(PENDING, rowOf(newer.single()).status)
-
-        channels.beforeTaking(null)
-        publisher.publishDue(fixture.databaseNow())
-
-        assertEquals(DELIVERED, rowOf(newer.single()).status)
+        assertEquals(SUPERSEDED, older.status, "$older")
+        assertTrue(channels.sendCalls.none { it.channelCode == OTA_A && it.version == 1L }, "no stale remainder")
+        assertEquals(DELIVERED, rowOf(newer.single()).status, "sent in the same poll")
         assertEquals(snapshot(OTA_A, NIGHT, available = TOTAL - 2, version = 2), held(OTA_A, NIGHT))
     }
 
