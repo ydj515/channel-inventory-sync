@@ -14,6 +14,10 @@ reservation:
   ops:
     # Zone of the property: "today" of the ops screen's inventory grid and the times it shows.
     time-zone: ${RESERVATION_OPS_TIME_ZONE:Asia/Seoul}
+  demo:
+    # Scenario console at /demo (task 08): seeds demo data on start and sends requests as the channels.
+    # Off by default; mise run dev turns it on.
+    enabled: ${RESERVATION_DEMO_ENABLED:false}
   deadlock-retry:
     max-attempts: ${RESERVATION_DEADLOCK_RETRY_MAX_ATTEMPTS:3}
   outbox:

@@ -277,6 +277,98 @@ Outbox 이벤트 유형은 `OVERBOOKING_DETECTED`이고, 통보형 예약 1건�
 
 `GET /ops`(`GET /`도 같은 화면)는 위 두 API와 같은 조회 서비스로 그리는 읽기 전용 화면입니다. 5초마다 알림 목록만 `GET /ops/alerts` 조각으로 다시 그립니다. 알림 목록은 최신 감지 순 50건이고, 취소된 초과 예약도 상태를 취소로 표시해 남깁니다. 재배정 후보는 발행된 알림의 `candidates[]`가 아니라 화면을 조회한 시점의 재고로 다시 계산합니다. 후보는 재고를 점유하지 않는 제안이므로 운영자가 판단하는 시점의 값을 보여 줍니다(구현 규칙 9).
 
+## 시나리오 콘솔
+
+`reservation.demo.enabled`(환경 변수 `RESERVATION_DEMO_ENABLED`, 기본 꺼짐)를 켠 앱에만 있는 시연용 경로입니다. 꺼진 앱에서는 아래 경로가 모두 404입니다. 콘솔은 채널 역할을 맡아 이 문서의 예약 생성·취소 API로 HTTP 요청을 보내므로, 결과는 위 계약을 그대로 따릅니다. 검증 시나리오는 [시나리오 콘솔](scenarios.md#시나리오-콘솔-작업-08)에 있습니다.
+
+| 엔드포인트 | 용도 |
+| --- | --- |
+| `GET /demo` | 콘솔 화면. 시나리오 버튼, 요청 흐름 그림, 채널 장애 스위치, 운영 화면(`/ops`)을 함께 보여 줌 |
+| `POST /demo/scenarios/{scenario}` | 시나리오 실행. 결과를 화면 조각(HTML)으로 돌려줌. 실행했을 때만 조각에 요청 기록 표와 흐름 그림이 다시 보여 줄 실행 결과 JSON이 들어 있고, 실행하지 않았으면 안내만 있음 |
+| `POST /demo/channels/{channelCode}/fault?enabled=` | 채널 장애 켜기·끄기. 스위치 조각(HTML)을 돌려줌 |
+| `GET /demo/outbox` | Outbox 전달 현황 조각(HTML). 화면이 2초마다, 그리고 실행이나 스위치 뒤에 다시 읽음 |
+| `POST /demo/api/scenarios/{scenario}` | 시나리오 실행. 결과를 JSON으로 돌려줌 |
+| `POST /demo/api/channels/{channelCode}/fault?enabled=` | 채널 장애 켜기·끄기. `{"channelCode": "OTA_B", "failing": true}` |
+| `GET /demo/api/outbox` | Outbox 전달 현황(JSON). 아래 "Outbox 전달 현황" 참고 |
+| `POST /demo/api/seed` | 시연 데이터 넣기. 앱 시작 때도 한 번 실행함. `{"from": "...", "to": "..."}` |
+
+- `{scenario}`는 `pre-reserve-burst`, `notify-oversell`, `mixed-types`, `cancel-overbooked`, `duplicate-and-early-cancel`입니다. 그 밖의 값과 시드에 없는 채널 코드는 404입니다. 장애 스위치에 `enabled`가 없거나 `true`, `false`가 아니면 400(Spring 기본 오류 응답)입니다.
+- 시드는 지점 `GN`, 객실 타입 4개, 채널 4개, 숙소 현지 날짜 기준 오늘부터 14일치 재고를 `demo/reset.sql`과 같은 값으로 넣습니다. 이미 있는 행은 건드리지 않습니다(`ON CONFLICT DO NOTHING`). 어떤 경로도 행을 지우지 않습니다(구현 규칙 6).
+- "쓰지 않은 날짜"는 실행할 때의 숙소 현지 오늘부터 14일 중 `GN-DLX-DBL`(2실) 재고 행의 버전이 0인 가장 이른 날짜입니다. 범위를 실행할 때마다 다시 계산하므로, 앱이 자정을 넘기면 지난 날짜는 빠지고 새로 범위에 들어온 날짜는 재고 행이 없어 쓰지 않습니다. 그 날짜는 앱을 다시 시작하거나 `POST /demo/api/seed`로 재고를 넣은 뒤에 씁니다. 사전 확보형 폭주, 통보형 초과, 중복 재전송과 취소 선도착이 이 날짜를 씁니다. 쓸 날짜가 없으면 요청을 보내지 않고 앱을 다시 시작하라고 안내합니다. 유형 혼합은 가장 최근에 감지된 예약의 아직 초과된 날짜를, 초과 예약 취소는 가장 최근에 감지된 `GN-DLX-DBL`의 확정 초과 예약을 씁니다. 예약번호는 실행마다 새로 만듭니다(`DEMO-...`).
+- 시나리오는 한 번에 하나만 실행합니다. 실행 중에 온 요청과 쓸 날짜나 예약이 없는 요청은 아무것도 보내지 않고 `executed: false`와 안내 `message`를 돌려줍니다.
+- 장애를 켠 채널로 가는 스냅샷은 어댑터가 예외를 던지고, 발행기는 실패로 기록해 재시도합니다(구현 규칙 9). 장애 상태는 앱 메모리에만 있고 재시작하면 꺼집니다.
+
+실행 결과(JSON):
+
+```json
+{
+  "scenario": "notify-oversell",
+  "executed": true,
+  "stayDate": "2026-12-13",
+  "message": "2026-12-13: CONFIRMED 5건",
+  "requests": [
+    {
+      "action": "CREATE",
+      "channelCode": "OTA_B",
+      "channelReservationId": "DEMO-MJ4K2Q1A-1-01",
+      "httpStatus": 200,
+      "response": { "channelCode": "OTA_B", "channelReservationId": "DEMO-MJ4K2Q1A-1-01", "result": "CONFIRMED", "...": "..." },
+      "path": "OVERSOLD",
+      "inventoryVersion": 3,
+      "startedMs": 0.4,
+      "finishedMs": 31.2
+    }
+  ],
+  "concurrent": true,
+  "before": { "total": 2, "sold": 0, "version": 0 },
+  "after": { "total": 2, "sold": 5, "version": 5 },
+  "failingChannels": []
+}
+```
+
+- `stayDate`, `before`, `after`는 아무것도 보내지 않았으면(`executed: false`) 뺍니다. 이때 `requests`는 빈 목록, `concurrent`는 `false`, `failingChannels`는 빈 목록입니다. `requests[].response`는 예약 API가 돌려준 본문 그대로입니다. 본문이 JSON 객체가 아니면 `{"rawBody": "<본문 문자열>"}`로 감쌉니다.
+- `before`, `after`는 실행 전후 `stayDate`의 `GN-DLX-DBL` 재고 행입니다. 그 날짜에 재고 행이 없으면 뺍니다. `concurrent`는 요청을 한꺼번에 풀어 보냈는지, `failingChannels`는 실행이 끝난 시점에 장애를 켜 둔 채널입니다.
+- `startedMs`, `finishedMs`는 요청을 풀어 보낸 시각부터 잰 각 요청의 시작과 끝(밀리초, 소수 첫째 자리)입니다. 콘솔 안에서 잰 값이라 네트워크 왕복이 들어 있습니다.
+- `path`는 콘솔이 응답과 실행 뒤 DB를 대조해 정한 내부 경로이고, 흐름 그림이 이 값으로 요청을 움직입니다. `inventoryVersion`은 차감한 요청(`DEDUCTED`, `OVERSOLD`)이 재고 행을 바꿔 만든 버전으로, 같은 행의 잠금을 잡은 순서입니다. 예약의 숙박일 행에 기록된 값을 읽으므로 그 밖의 경로에는 없습니다. 취소의 복구는 버전을 따로 기록하지 않아 `RESTORED`에도 없습니다.
+- 취소 경로(`RESTORED`, `REPLAYED`)는 요청이 아니라 실행 전체의 재고 버전 변화로 정합니다. 그래서 한 실행에 확정 예약 취소를 하나만 두고, 차감과 섞지 않습니다. 지금 시나리오가 모두 그렇습니다. "초과 예약 취소"는 `GN-DLX-DBL` 예약만 고릅니다.
+
+| `path` | 뜻 | 정하는 근거 |
+| --- | --- | --- |
+| `DEDUCTED` | 확정, 1실 차감 | `CONFIRMED`이고 예약에 초과 표시가 없음 |
+| `OVERSOLD` | 확정, 초과 감지 | `CONFIRMED`이고 예약에 초과 표시가 있음 |
+| `REJECTED` | 거절, 키 행까지 롤백 | `REJECTED`(`SOLD_OUT` 등) |
+| `REPLAYED` | 키 행의 저장된 응답 반환 | 같은 실행에서 이미 확정된 키, 또는 재고 행이 바뀌지 않은 취소 |
+| `ALREADY_CANCELLED` | 거절, 이미 취소된 키 | `reason`이 `ALREADY_CANCELLED` |
+| `CANCEL_RECORDED` | 취소 선도착만 기록 | 취소 뒤 예약 상태가 `CANCELLED_BEFORE_CREATE` |
+| `RESTORED` | 취소, 1실 복구 | 취소이고 재고 행 버전이 올라감 |
+| `REFUSED` | 요청 오류 | HTTP 200이 아님 |
+
+Outbox 전달 현황(JSON):
+
+```json
+{
+  "stayDate": "2026-12-13",
+  "targets": [
+    { "target": "OTA_B", "pending": 0, "failed": 1, "delivered": 0, "superseded": 4 },
+    { "target": "ALERT", "pending": 0, "failed": 0, "delivered": 3, "superseded": 0 }
+  ],
+  "rows": [
+    {
+      "id": 23, "eventType": "INVENTORY_SNAPSHOT", "channelCode": "OTA_B", "version": 5, "available": 0,
+      "status": "FAILED", "attemptCount": 1, "nextRetryAt": "2026-12-13T10:30:02.120Z", "createdAt": "2026-12-13T10:30:00.981Z"
+    }
+  ]
+}
+```
+
+- 대상 날짜는 `GN-DLX-DBL` 재고 스냅샷 가운데 가장 최근 행(id 기준)의 숙박일입니다. 스냅샷이 하나도 없으면 `stayDate`를 빼고, `targets`는 모두 0, `rows`는 빈 목록입니다.
+- `targets`는 `DIRECT`, `PARTNER`, `OTA_A`, `OTA_B`, `ALERT`(운영 알림) 순서로 늘 다섯 개이고, 그 날짜 `GN-DLX-DBL`의 재고 스냅샷과 운영 알림을 모두 상태별로 셉니다. 운영 알림은 그 날짜에 묵는 `GN-DLX-DBL` 예약의 초과 알림입니다. 다른 날짜나 다른 객실 타입의 행은 넣지 않습니다.
+- `rows`는 같은 범위의 행을 최신순(id 내림차순)으로 최대 20건 보여 줍니다. `channelCode`, `version`, `available`은 재고 스냅샷에만 있고 알림에는 없습니다. `nextRetryAt`과 `deliveredAt`은 값이 있을 때만 있습니다.
+- `attemptCount`는 실패한 전송 횟수입니다. 재시도가 성공해도 늘지 않습니다. `SUPERSEDED`는 같은 채널에 더 새 버전이 있어 보내지 않고 끝낸 행입니다.
+- 집계와 행 목록은 잠금 없는 한 문장으로 읽어, 같은 순간의 상태입니다.
+
+예약 API 호출 자체가 실패하면(연결 5초, 응답 30초 제한) 콘솔은 결과를 만들지 않고 500(Spring 기본 오류 응답)으로 끝납니다. 한꺼번에 보낸 요청 중 이미 앱에 도착한 것은 예약 API가 처리한 그대로 남고, 콘솔은 그 결과를 보여 주지 않습니다. 실행 잠금은 풀리므로 다음 버튼은 바로 누를 수 있습니다. 콘솔은 같은 앱에 보내므로 앱이 떠 있는 동안에는 이 경우가 생기지 않는다고 보고 따로 안내하지 않습니다.
+
 ## 시나리오별 기대 응답
 
 테스트가 확인할 응답을 [검증 시나리오](scenarios.md) 이름으로 정리했습니다.

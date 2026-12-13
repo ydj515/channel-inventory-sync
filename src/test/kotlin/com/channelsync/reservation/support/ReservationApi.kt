@@ -105,6 +105,10 @@ class ReservationApi(
     /** GET of [pathAndQuery] below the application root, e.g. `api/v1/ops/metrics`. Query values are sent as given. */
     fun get(pathAndQuery: String): ApiResponse = send(HttpRequest.newBuilder(root.resolve(pathAndQuery)).GET())
 
+    /** POST without a body to [pathAndQuery] below the application root, e.g. `demo/api/seed`. */
+    fun post(pathAndQuery: String): ApiResponse =
+        send(HttpRequest.newBuilder(root.resolve(pathAndQuery)).POST(HttpRequest.BodyPublishers.noBody()))
+
     private fun send(request: HttpRequest.Builder): ApiResponse {
         val response = client.send(request.timeout(REQUEST_TIMEOUT).build(), HttpResponse.BodyHandlers.ofString())
         val text = response.body()

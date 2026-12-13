@@ -127,14 +127,7 @@ class DatabaseFixture(
      * TRUNCATE is a test-only shortcut. Application code never deletes reservation rows (rule 6).
      */
     fun reset() {
-        jdbcClient
-            .sql(
-                """
-                TRUNCATE TABLE outbox_delivery, reservation_stay_date, reservation, room_inventory,
-                               channel, room_type, property
-                RESTART IDENTITY
-                """.trimIndent(),
-            ).update()
+        empty()
 
         jdbcClient
             .sql("INSERT INTO property (code, name) VALUES (:code, 'Gangnam')")
@@ -148,6 +141,18 @@ class DatabaseFixture(
         insertChannel(code = PARTNER, name = "Partner direct connect", type = PRE_RESERVE)
         insertChannel(code = OTA_A, name = "OTA A", type = NOTIFY)
         insertChannel(code = OTA_B, name = "OTA B", type = NOTIFY)
+    }
+
+    /** Empties every table, reference data included, as a database that was never seeded. */
+    fun empty() {
+        jdbcClient
+            .sql(
+                """
+                TRUNCATE TABLE outbox_delivery, reservation_stay_date, reservation, room_inventory,
+                               channel, room_type, property
+                RESTART IDENTITY
+                """.trimIndent(),
+            ).update()
     }
 
     /** Opens [stayDate] for [roomTypeCode] with [total] rooms, [sold] of them already taken. */
@@ -543,6 +548,14 @@ class DatabaseFixture(
     fun channelCodes(): Set<String> =
         jdbcClient
             .sql("SELECT code FROM channel")
+            .query { rs, _ -> rs.getString("code") }
+            .list()
+            .toSet()
+
+    /** Codes of every registered room type. */
+    fun roomTypeCodes(): Set<String> =
+        jdbcClient
+            .sql("SELECT code FROM room_type")
             .query { rs, _ -> rs.getString("code") }
             .list()
             .toSet()
