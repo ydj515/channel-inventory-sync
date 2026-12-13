@@ -43,25 +43,38 @@
     .run:hover { background: #114941; }
     .run[disabled] { opacity: .55; cursor: progress; }
     .run.ghost { color: #175e56; background: white; font-size: 13px; padding: 6px 10px; }
-    .steps { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; align-items: stretch; }
-    .step { display: flex; flex-direction: column; gap: 10px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 20px; }
-    .kicker { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; font-weight: 600; }
-    .step-num { width: 22px; height: 22px; border-radius: 50%; background: var(--ink); color: white; font-size: 12px; display: inline-flex; align-items: center; justify-content: center; }
-    .step h2 { font-size: 30px; letter-spacing: -.04em; line-height: 1.1; }
-    .lead { color: var(--muted); word-break: keep-all; min-height: 3em; }
-    .step .run { align-self: flex-start; margin-top: auto; }
+    .picker { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; margin-bottom: 12px; }
+    .pick { text-align: left; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); cursor: pointer; }
+    .pick b { display: block; font-size: 14px; letter-spacing: -.02em; word-break: keep-all; }
+    .pick span { display: block; margin-top: 2px; font-size: 12px; color: var(--muted); }
+    .pick:hover { border-color: #9fb3ad; }
+    .pick[aria-selected="true"] { background: var(--ink); border-color: var(--ink); color: white; }
+    .pick[aria-selected="true"] span { color: #c9d3dc; }
+    .stage { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 14px; align-items: stretch; }
+    .pane { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+    .pane[hidden] { display: none; }
+    .col { display: flex; flex-direction: column; gap: 10px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 20px; min-width: 0; }
+    .kicker { color: var(--muted); font-size: 12px; font-weight: 600; }
+    .col h2 { font-size: 24px; letter-spacing: -.04em; line-height: 1.2; word-break: keep-all; }
+    .story { margin: 0; display: grid; gap: 8px; }
+    .story div { display: grid; grid-template-columns: 34px 1fr; gap: 8px; }
+    .story dt { font-size: 12px; font-weight: 700; color: var(--muted); padding-top: 2px; }
+    .story dd { margin: 0; word-break: keep-all; }
+    .story .setup { padding: 8px 10px; border-radius: 8px; background: #fff4e0; }
+    .story .setup dt { color: #8a5300; }
+    .lead { color: var(--muted); word-break: keep-all; }
+    .col .run { align-self: flex-start; margin-top: auto; }
     .proof { color: var(--faint); font-size: 11.5px; word-break: keep-all; }
     .summary { padding: 14px; border-radius: 10px; background: var(--panel); }
-    .tiles { display: grid; gap: 6px; }
-    .tiles.ten { grid-template-columns: repeat(5, 1fr); }
-    .tiles.five { grid-template-columns: repeat(5, 1fr); }
+    .tiles { display: grid; gap: 6px; grid-template-columns: repeat(5, 1fr); }
+    .legend { margin-top: 8px; color: var(--muted); font-size: 12px; }
     .tiles i { height: 30px; border-radius: 6px; border: 1.5px dashed #b9c4cf; background: white; }
     .tiles i.ok { border: 0; background: var(--ok); }
     .tiles i.refused { border: 1.5px solid #d9c3a6; background: repeating-linear-gradient(135deg, #f7efe4 0 5px, #ecdcc7 5px 7px); }
     .tiles i.oversold { border: 0; background: var(--oversold); }
     .tiles i.neutral { border: 0; background: var(--neutral); }
     .expect { margin-top: 10px; color: var(--muted); }
-    .metrics { display: flex; gap: 18px; margin-top: 12px; }
+    .metrics { display: flex; flex-wrap: wrap; gap: 10px 18px; margin-top: 12px; }
     .metric b { display: block; font-size: 28px; line-height: 1.1; letter-spacing: -.03em; }
     .metric span { color: var(--muted); font-size: 12px; }
     .metric.mismatch b { color: var(--oversold); }
@@ -173,10 +186,10 @@
     .switch[aria-pressed="true"] .dot { background: var(--oversold); }
     .footnote { margin-top: 16px; color: var(--muted); font-size: 11.5px; }
 
-    @media (max-width: 900px) { .steps { grid-template-columns: 1fr; } .lead { min-height: 0; } }
+    @media (max-width: 980px) { .stage { grid-template-columns: 1fr; } .picker { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
     @media (max-width: 620px) {
       .shell { padding: 16px 14px 32px; }
-      .scenarios, .steps { grid-template-columns: 1fr; }
+      .scenarios, .pane, .picker { grid-template-columns: 1fr; }
       .claim { padding: 22px 0 14px; }
       .flow-head { flex-wrap: wrap; }
     }
@@ -191,40 +204,44 @@
       <p>남은 방 2실에 예약이 몰릴 때, 채널 종류에 따라 다르게 대응합니다.</p>
     </section>
 
-    <ol class="steps">
-      <li class="step">
-        <p class="kicker"><span class="step-num">1</span>자사 예약, 직접 연동 채널</p>
-        <h2>막는다</h2>
-        <p class="lead">팔기 전에 재고를 확인하는 채널입니다. 10건이 동시에 와도 2건만 받습니다.</p>
-        <div id="result-pre" class="summary">
-          <div class="tiles ten" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
-          <p class="expect">예상 결과: 확정 2, 매진 거절 8, 초과 판매 0</p>
-        </div>
-        <button type="button" class="run" th:attr="hx-post=@{/demo/scenarios/pre-reserve-burst}"
-                hx-target="#result" hx-swap="outerHTML" hx-disabled-elt=".run">10건 동시에 보내기</button>
-        <p class="proof">자동 테스트 "사전 확보형 오버부킹 0건"에서 동시 요청 100건으로 확인</p>
-      </li>
+    <div class="picker" role="tablist" aria-label="시나리오 선택">
+      <button type="button" role="tab" class="pick" th:each="card, it : ${cards}"
+              th:attr="data-pane=${card.slug},aria-selected=${it.first},aria-controls=|pane-${card.slug}|">
+        <b th:text="${card.title}">예약 10건이 한꺼번에</b><span th:text="${card.claim}">초과 판매 0건</span>
+      </button>
+    </div>
 
-      <li class="step">
-        <p class="kicker"><span class="step-num">2</span>OTA 채널</p>
-        <h2>감지한다</h2>
-        <p class="lead">이미 판매한 예약을 통보하는 채널입니다. 거절할 수 없으니 모두 받고, 넘친 3건은 바로 알립니다.</p>
-        <div id="result-notify" class="summary">
-          <div class="tiles five" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
-          <p class="expect">예상 결과: 접수 5, 초과 감지 3, 남은 방 -3</p>
+    <div class="stage">
+      <section class="pane" role="tabpanel" th:each="card, it : ${cards}"
+               th:id="|pane-${card.slug}|" th:hidden="${!it.first}" th:attr="aria-label=${card.title}">
+        <div class="col">
+          <p class="kicker" th:text="|확인할 결과: ${card.claim}|">확인할 결과</p>
+          <h2 th:text="${card.title}">예약 10건이 한꺼번에</h2>
+          <dl class="story">
+            <div><dt>상황</dt><dd th:text="${card.situation}"></dd></div>
+            <div><dt>처리</dt><dd th:text="${card.handles}"></dd></div>
+            <div class="setup" th:if="${card.setup != null}"><dt>먼저</dt><dd th:text="${card.setup}"></dd></div>
+          </dl>
+          <button type="button" class="run" th:attr="hx-post=@{/demo/scenarios/{slug}(slug=${card.slug})}"
+                  hx-target="#result" hx-swap="outerHTML" hx-disabled-elt=".run" th:text="${card.button}">실행</button>
+          <p class="proof" th:text="${card.proof}"></p>
         </div>
-        <button type="button" class="run" th:attr="hx-post=@{/demo/scenarios/notify-oversell}"
-                hx-target="#result" hx-swap="outerHTML" hx-disabled-elt=".run">OTA 예약 5건 보내기</button>
-        <p class="proof">자동 테스트 "통보형 초과 감지와 알림"으로 확인. 부하 테스트 2,000건에서 감지까지 p95 6.3ms</p>
-      </li>
+        <div class="col">
+          <p class="kicker">요청마다 한 칸</p>
+          <div th:id="|result-${card.slug}|" class="summary">
+            <div class="tiles" aria-hidden="true"><i th:each="n : ${#numbers.sequence(1, card.requests)}"></i></div>
+            <p class="expect" th:text="${card.expectation}">예상 결과</p>
+          </div>
+        </div>
+      </section>
 
-      <li class="step">
-        <p class="kicker"><span class="step-num">3</span>모든 채널</p>
-        <h2>퍼뜨린다</h2>
-        <p class="lead">바뀐 재고를 채널 4곳에 보냅니다. 장애가 난 채널에는 다시 시도해 끝내 전달합니다.</p>
+      <aside class="col spread" aria-label="채널 전달">
+        <p class="kicker">모든 시나리오 공통</p>
+        <h2>채널 전달 상태</h2>
+        <p class="lead">재고가 바뀌면 채널 4곳에 남은 방을 보냅니다. 장애가 난 채널에는 다시 시도해 끝내 전달합니다.</p>
     <section th:fragment="outbox" id="outbox" class="outbox" aria-label="Outbox 전달 현황"
              hx-get="/demo/outbox" hx-trigger="every 2s, refresh" hx-swap="outerHTML">
-      <p class="empty" th:if="${outbox.stayDate == null}">아직 보낸 재고가 없습니다. 1단계나 2단계를 먼저 실행하세요.</p>
+      <p class="empty" th:if="${outbox.stayDate == null}">아직 보낸 재고가 없습니다. 왼쪽에서 시나리오를 실행하세요.</p>
       <th:block th:if="${outbox.stayDate != null}">
         <ul class="lights">
           <li th:each="t : ${outbox.targets}"
@@ -282,15 +299,21 @@
     </section>
 
         <p class="proof">부하 테스트에서 초과 발생부터 모든 채널 전달까지 p95 1,020.6ms</p>
-      </li>
-    </ol>
+      </aside>
+    </div>
 
     <section th:fragment="result" id="result" tabindex="-1" aria-label="이번 실행 결과">
       <th:block th:if="${view != null}">
-        <div th:if="${!view.checks.isEmpty()}" th:id="${view.slot}" class="summary done" hx-swap-oob="true">
-          <div class="tiles" th:classappend="${view.rows.size() > 5} ? 'ten' : 'five'">
+        <div th:id="${view.slot}" class="summary done" hx-swap-oob="true" th:if="${!view.run.executed}">
+          <p class="notice" th:text="${view.run.message}"></p>
+        </div>
+        <div th:if="${view.run.executed}" th:id="${view.slot}" class="summary done" hx-swap-oob="true">
+          <div class="tiles">
             <i th:each="row : ${view.rows}" th:class="${row.tone}" th:title="|${row.channelCode} ${row.pathLabel}|"></i>
           </div>
+          <p class="legend">
+            <th:block th:each="outcome, it : ${view.pathCounts}" th:text="|${outcome.key} ${outcome.value}건${it.last ? '' : ' · '}|"></th:block>
+          </p>
           <div class="metrics">
             <div th:each="c : ${view.checks}" class="metric" th:classappend="${c.matches} ? 'match' : 'mismatch'">
               <b th:text="${c.actual}">2</b><span th:text="${c.label}">확정</span>
@@ -388,17 +411,6 @@
     </section>
     <p id="run-error" role="alert" hidden>실행 결과를 불러오지 못했습니다. 운영 화면에서 처리 여부를 확인해 주세요.</p>
 
-    <details class="extras">
-      <summary>다른 시나리오 실행하기(유형 혼합, 초과 예약 취소, 중복 재전송)</summary>
-      <div class="scenarios">
-        <article class="scenario" th:each="card : ${cards}" th:unless="${card.slug == 'notify-oversell' or card.slug == 'pre-reserve-burst'}">
-          <h2 th:text="${card.title}"></h2><p th:text="${card.description}"></p>
-          <small th:text="|검증 항목: ${#strings.listJoin(card.scenarioNames, ', ')}|"></small>
-          <button type="button" class="run ghost" th:attr="hx-post=@{/demo/scenarios/{slug}(slug=${card.slug})},aria-label=|${card.title} 실행|"
-                  hx-target="#result" hx-swap="outerHTML" hx-disabled-elt=".run">실행</button>
-        </article>
-      </div>
-    </details>
     <details class="extras">
       <summary>운영 화면 전체 보기(재고 격자와 알림)</summary>
       <iframe id="ops" src="/ops" title="전체 재고와 운영 알림" loading="lazy"></iframe>
@@ -587,6 +599,12 @@
 
     window.demoFlow = { replay: () => play(current()) };
 
+    // The picker shows one scenario at a time; the channel column beside it is shared by all.
+    document.querySelectorAll('.pick').forEach((tab) => tab.addEventListener('click', () => {
+      document.querySelectorAll('.pick').forEach((other) => other.setAttribute('aria-selected', String(other === tab)));
+      document.querySelectorAll('.pane').forEach((pane) => { pane.hidden = pane.id !== 'pane-' + tab.dataset.pane; });
+    }));
+
     const isSlot = (id) => id === 'result';
 
     document.addEventListener('htmx:beforeRequest', (event) => {
@@ -605,11 +623,8 @@
       if (!isSlot(swapped)) return;
       const ops = $('ops');
       if (ops) ops.contentWindow.location.reload();
-      const result = $(swapped);
-      // A main step shows its summary in place; only the other scenarios scroll down to their result.
-      const fromMore = event.detail.requestConfig && event.detail.requestConfig.elt.closest('.extras');
-      if (result && fromMore) result.scrollIntoView({ block: 'start', behavior: reduceMotion ? 'auto' : 'smooth' });
-      result?.focus({ preventScroll: true });
+      // The summary lands in the pane of the scenario; the flow below stays where it is.
+      $(swapped)?.focus({ preventScroll: true });
       generation++;
       const details = $('flow-details');
       if (details) details.addEventListener('toggle', () => {

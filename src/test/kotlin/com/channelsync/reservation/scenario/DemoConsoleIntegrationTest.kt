@@ -243,14 +243,14 @@ class DemoConsoleIntegrationTest(
 
     /** The summary of each main step: expected from the rooms left before, actual from the answers and the ledger. */
     private fun assertStepSummaries(result: String) {
-        assertTrue("id=\"result-notify\"" in result, "the summary goes into its own step")
+        assertTrue("id=\"result-notify-oversell\"" in result, "the summary goes into its own step")
         assertTrue("hx-swap-oob=\"true\"" in result, "swapped into the step out of band")
         assertEquals(3, Regex("class=\"metric match\"").findAll(result).count(), "checks that hold: $result")
         assertTrue("mismatch" !in result, "no check that fails")
         assertTrue("<b>-3</b>" in result, "rooms left after the run, read from the ledger row")
 
         val burst = api.post("demo/scenarios/pre-reserve-burst").rawBody()
-        assertTrue("id=\"result-pre\"" in burst, "the burst summary goes into the first step")
+        assertTrue("id=\"result-pre-reserve-burst\"" in burst, "the burst summary goes into the first step")
         assertEquals(3, Regex("class=\"metric match\"").findAll(burst).count(), "checks of the burst: $burst")
         assertEquals(8, Regex("<i class=\"refused\"").findAll(burst).count(), "refused by the burst")
     }
@@ -274,6 +274,26 @@ class DemoConsoleIntegrationTest(
             assertTrue("Junior Suite" in html && "최소 잔여 3실" in html, "current candidate and quantity")
             assertTrue("3건 필요, 3실 가능" in html, "the candidate rooms cover the reservations to move: $html")
             assertTrue("hx-get=\"/ops/alerts?demoRun=$batch\"" in html, "polling keeps this run")
+        }
+    }
+
+    /**
+     * The other scenarios of the picker also predict their result: the summary goes into their own pane
+     * and every check holds against the answers and the ledger row.
+     */
+    @Test
+    fun `시연 콘솔 화면 (다른 시나리오도 예상 결과와 비교)`() {
+        val skipped = api.post("demo/scenarios/mixed-types").rawBody()
+        assertTrue("id=\"result-mixed-types\"" in skipped, "a skipped run still answers in its pane")
+        assertTrue("먼저 실행하세요." in skipped, "what to run first: $skipped")
+
+        run("notify-oversell")
+        val checksOf = mapOf("mixed-types" to 3, "cancel-overbooked" to 3, "duplicate-and-early-cancel" to 4)
+        checksOf.forEach { (slug, checks) ->
+            val result = api.post("demo/scenarios/$slug").rawBody()
+            assertTrue("id=\"result-$slug\"" in result, "$slug answers in its pane")
+            assertEquals(checks, Regex("class=\"metric match\"").findAll(result).count(), "$slug: $result")
+            assertTrue("mismatch" !in result, "$slug: no check that fails")
         }
     }
 
