@@ -1,20 +1,92 @@
 package com.channelsync.reservation.application.outbox.service
 
-import org.springframework.stereotype.Service
+import com.channelsync.reservation.application.outbox.port.out.ChannelInventoryPort
+import com.channelsync.reservation.application.outbox.port.out.OpsAlertPort
+import com.channelsync.reservation.application.outbox.port.out.OutboxDeliveryPort
+import com.channelsync.reservation.application.reservation.port.out.ReassignmentCandidatePort
+import com.channelsync.reservation.domain.outbox.model.AlertDelivery
+import com.channelsync.reservation.domain.outbox.model.DeliveryRetryPolicy
+import com.channelsync.reservation.domain.outbox.model.OutboxDelivery
+import com.channelsync.reservation.domain.outbox.model.SnapshotDelivery
+import org.slf4j.LoggerFactory
 import java.time.Instant
 
-private const val NOT_IMPLEMENTED = "The outbox publisher is not implemented yet"
-
 /**
- * Delivers the outbox to the channels and the operators (rule 9).
+ * Delivers the outbox to the channels and the operators (rule 9). One instance polls; it does not lock
+ * rows, so a second instance would need `FOR UPDATE SKIP LOCKED`, which is out of scope.
+ *
+ * A row is recorded as delivered only after its port returned. A port that throws an [Exception] did not
+ * take the row: it is recorded as failed and retried later. Anything else, such as the process going
+ * down, leaves the row as it was, so the next poll sends it again. A channel may then get a snapshot
+ * twice, which its version comparison absorbs.
  *
  * A scheduler calls [publishDue] once per poll; tests call it directly to decide when a poll happens.
  */
-@Service
-class OutboxPublisher {
+class OutboxPublisher(
+    private val deliveries: OutboxDeliveryPort,
+    private val channels: ChannelInventoryPort,
+    private val operators: OpsAlertPort,
+    private val candidates: ReassignmentCandidatePort,
+    private val retryPolicy: DeliveryRetryPolicy,
+    private val batchSize: Int,
+) {
+    init {
+        require(batchSize >= 1) { "batchSize must be at least 1, got $batchSize" }
+    }
+
     /**
      * One poll: publishes every delivery row that is due at [now], in id order. A row is due when it is
      * `PENDING`, or `FAILED` with `next_retry_at` at or before [now].
+     *
+     * Each batch is read again from the lowest due id. Every row handled leaves the due set (delivered,
+     * superseded, or failed with a retry time after [now]), so the poll ends when a read comes back empty.
      */
-    fun publishDue(now: Instant): Unit = throw UnsupportedOperationException("$NOT_IMPLEMENTED (poll at $now)")
+    fun publishDue(now: Instant) {
+        val handled = HashSet<Long>()
+        while (true) {
+            val batch = deliveries.due(now, batchSize)
+            if (batch.isEmpty()) return
+            check(batch.any { it.id !in handled }) { "Rows ${batch.map { it.id }} stayed due after this poll" }
+            batch.filter { handled.add(it.id) }.forEach { publish(it, now) }
+        }
+    }
+
+    private fun publish(
+        delivery: OutboxDelivery,
+        now: Instant,
+    ) {
+        if (delivery is SnapshotDelivery && deliveries.supersedeIfOutdated(delivery.id)) return
+        try {
+            send(delivery)
+        } catch (
+            // A port may fail with any exception, and each one means the row was not taken. An Error is
+            // not caught: it stands for the process going down, which records nothing.
+            @Suppress("TooGenericExceptionCaught") failure: Exception,
+        ) {
+            val failures = delivery.attemptCount + 1
+            val retryAt = retryPolicy.nextRetryAt(failures, now)
+            log.warn("Delivery {} failed {} times, retrying at {}", delivery.id, failures, retryAt, failure)
+            deliveries.markFailed(delivery.id, failures, retryAt)
+            return
+        }
+        deliveries.markDelivered(delivery.id)
+    }
+
+    private fun send(delivery: OutboxDelivery) {
+        when (delivery) {
+            is SnapshotDelivery -> {
+                channels.send(delivery.snapshot)
+            }
+
+            is AlertDelivery -> {
+                operators.send(
+                    delivery.toAlert(candidates.candidates(delivery.roomTypeCode, delivery.checkIn, delivery.checkOut)),
+                )
+            }
+        }
+    }
+
+    private companion object {
+        private val log = LoggerFactory.getLogger(OutboxPublisher::class.java)
+    }
 }

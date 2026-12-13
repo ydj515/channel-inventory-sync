@@ -1,0 +1,161 @@
+package com.channelsync.reservation.infrastructure.persistence.reservation
+
+import com.channelsync.reservation.application.outbox.port.out.OutboxDeliveryPort
+import com.channelsync.reservation.domain.outbox.model.AlertDelivery
+import com.channelsync.reservation.domain.outbox.model.InventorySnapshot
+import com.channelsync.reservation.domain.outbox.model.OutboxDelivery
+import com.channelsync.reservation.domain.outbox.model.SnapshotDelivery
+import com.channelsync.reservation.domain.reservation.model.DetectedDate
+import com.channelsync.reservation.domain.reservation.model.DetectionKind
+import org.springframework.jdbc.core.simple.JdbcClient
+import org.springframework.stereotype.Repository
+import tools.jackson.databind.JsonNode
+import tools.jackson.databind.json.JsonMapper
+import java.sql.ResultSet
+import java.time.Instant
+import java.time.LocalDate
+import java.time.OffsetDateTime
+import java.time.ZoneOffset
+
+private val PAYLOAD_READER: JsonMapper = JsonMapper.shared()
+
+/**
+ * Each method is one statement in auto-commit: nothing here runs inside a transaction that would stay
+ * open while the publisher calls a channel.
+ */
+@Repository
+class OutboxDeliveryJdbcAdapter(
+    private val jdbcClient: JdbcClient,
+) : OutboxDeliveryPort {
+    /** `status IN (...)` first, so that the partial index of unpublished rows serves the scan in id order. */
+    override fun due(
+        now: Instant,
+        limit: Int,
+    ): List<OutboxDelivery> =
+        jdbcClient
+            .sql(
+                """
+                SELECT o.id, o.event_type, o.attempt_count, o.target_channel, rt.code AS room_type_code,
+                       o.stay_date, o.available, o.version, o.payload::text AS payload
+                  FROM outbox_delivery o
+                  LEFT JOIN room_type rt ON rt.id = o.room_type_id
+                 WHERE o.status IN ('PENDING', 'FAILED')
+                   AND (o.status = 'PENDING' OR o.next_retry_at <= :now)
+                 ORDER BY o.id
+                 LIMIT :limit
+                """.trimIndent(),
+            ).param("now", now.atOffset(ZoneOffset.UTC))
+            .param("limit", limit)
+            .query { rs, _ -> rs.toDelivery() }
+            .list()
+
+    override fun supersedeIfOutdated(id: Long): Boolean =
+        jdbcClient
+            .sql(
+                """
+                UPDATE outbox_delivery o
+                   SET status = 'SUPERSEDED'
+                 WHERE o.id = :id
+                   AND o.event_type = 'INVENTORY_SNAPSHOT'
+                   AND EXISTS (
+                         SELECT 1
+                           FROM outbox_delivery higher
+                          WHERE higher.event_type = 'INVENTORY_SNAPSHOT'
+                            AND higher.target_channel = o.target_channel
+                            AND higher.room_type_id = o.room_type_id
+                            AND higher.stay_date = o.stay_date
+                            AND higher.version > o.version
+                       )
+                """.trimIndent(),
+            ).param("id", id)
+            .update() == 1
+
+    override fun markDelivered(id: Long) {
+        jdbcClient
+            .sql(
+                """
+                UPDATE outbox_delivery
+                   SET status = 'DELIVERED', delivered_at = clock_timestamp(), next_retry_at = NULL
+                 WHERE id = :id
+                """.trimIndent(),
+            ).param("id", id)
+            .update()
+    }
+
+    override fun markFailed(
+        id: Long,
+        attemptCount: Int,
+        nextRetryAt: Instant,
+    ) {
+        jdbcClient
+            .sql(
+                """
+                UPDATE outbox_delivery
+                   SET status = 'FAILED', attempt_count = :attemptCount, next_retry_at = :nextRetryAt
+                 WHERE id = :id
+                """.trimIndent(),
+            ).param("attemptCount", attemptCount)
+            .param("nextRetryAt", nextRetryAt.atOffset(ZoneOffset.UTC))
+            .param("id", id)
+            .update()
+    }
+
+    private fun ResultSet.toDelivery(): OutboxDelivery {
+        val id = getLong("id")
+        val attemptCount = getInt("attempt_count")
+        return when (val eventType = getString("event_type")) {
+            "INVENTORY_SNAPSHOT" -> {
+                SnapshotDelivery(
+                    id = id,
+                    attemptCount = attemptCount,
+                    snapshot =
+                        InventorySnapshot(
+                            channelCode = getString("target_channel"),
+                            roomTypeCode = getString("room_type_code"),
+                            stayDate = getObject("stay_date", LocalDate::class.java),
+                            available = getInt("available"),
+                            version = getLong("version"),
+                        ),
+                )
+            }
+
+            "OVERBOOKING_DETECTED" -> {
+                PAYLOAD_READER.readTree(getString("payload")).toAlert(id, attemptCount)
+            }
+
+            else -> {
+                error("Outbox row $id has an unknown event type $eventType")
+            }
+        }
+    }
+
+    /** The fields [OutboxJdbcAdapter.recordOverbookingAlert] wrote at detection. */
+    private fun JsonNode.toAlert(
+        id: Long,
+        attemptCount: Int,
+    ) = AlertDelivery(
+        id = id,
+        attemptCount = attemptCount,
+        channelCode = text("channelCode"),
+        channelReservationId = text("channelReservationId"),
+        roomTypeCode = text("roomTypeCode"),
+        checkIn = LocalDate.parse(text("checkIn")),
+        checkOut = LocalDate.parse(text("checkOut")),
+        dates =
+            required("dates")
+                .iterator()
+                .asSequence()
+                .map { it.toDetectedDate() }
+                .toList(),
+        detectedAt = OffsetDateTime.parse(text("detectedAt")).toInstant(),
+    )
+
+    private fun JsonNode.toDetectedDate() =
+        DetectedDate(
+            stayDate = LocalDate.parse(text("stayDate")),
+            kind = DetectionKind.valueOf(text("kind")),
+            oversoldBy = get("oversoldBy")?.intValue(),
+        )
+
+    private fun JsonNode.text(field: String): String = required(field).stringValue()
+}
