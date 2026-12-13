@@ -42,7 +42,7 @@ data class AlertGroup(
 data class AlertSummary(
     val openReservations: Int,
     val stays: Int,
-    val shortStays: Int,
+    val staysShortOfCandidates: Int,
     val pendingChannels: List<String>,
 )
 
@@ -77,7 +77,7 @@ fun alertSummary(groups: List<AlertGroup>): AlertSummary {
     return AlertSummary(
         openReservations = active.sumOf { it.needed },
         stays = active.size,
-        shortStays = active.count { !it.covered },
+        staysShortOfCandidates = active.count { !it.covered },
         pendingChannels = active.flatMap { it.pendingChannels }.distinct().sorted(),
     )
 }

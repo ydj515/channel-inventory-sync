@@ -219,7 +219,7 @@ class OpsMetricsApiIntegrationTest(
         )
     }
 
-    /** Reading the metrics changes no reservation, stay date, ledger or outbox row (rule 11). */
+    /** Reading the metrics changes no reservation, stay date, ledger or outbox row (docs/design.md, "운영 화면"). */
     @Test
     fun `지표 조회 API (조회는 예약, 재고, Outbox를 바꾸지 않음)`() {
         detectThree()

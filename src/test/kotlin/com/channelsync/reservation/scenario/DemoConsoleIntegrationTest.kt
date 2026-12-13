@@ -94,9 +94,9 @@ private data class ScenarioRun(
     val message: String,
     val requests: List<SentRequest>,
     val concurrent: Boolean,
-    /** Sold rooms and version of the ledger row of [stayDate] before and after the run. */
-    val before: Pair<Int, Long>?,
-    val after: Pair<Int, Long>?,
+    /** The ledger row of [stayDate] before and after the run. */
+    val before: LedgerState?,
+    val after: LedgerState?,
     val body: JsonNode,
 ) {
     fun paths(path: String) = requests.filter { it.path == path }
@@ -321,8 +321,8 @@ class DemoConsoleIntegrationTest(
 
         // What the flow animation replays: released together, two deductions in lock order, eight rollbacks.
         assertReleasedTogether(run)
-        assertEquals(0 to 0L, run.before, "ledger row before")
-        assertEquals(2 to 2L, run.after, "ledger row after")
+        assertEquals(LedgerState(sold = 0, version = 0), run.before, "ledger row before")
+        assertEquals(LedgerState(sold = 2, version = 2), run.after, "ledger row after")
         assertEquals(confirmed.map { it.key }.toSet(), run.paths("DEDUCTED").map { it.key }.toSet(), "deducted")
         assertEquals(setOf(1L, 2L), run.paths("DEDUCTED").mapNotNull { it.inventoryVersion }.toSet(), "lock order")
         assertEquals(soldOut.map { it.key }.toSet(), run.paths("REJECTED").map { it.key }.toSet(), "rolled back")
@@ -406,7 +406,7 @@ class DemoConsoleIntegrationTest(
                 .has("inventoryVersion"),
             "field of a restore",
         )
-        assertEquals(run.before!!.first - 1, run.after!!.first, "one room restored")
+        assertEquals(run.before!!.sold - 1, run.after!!.sold, "one room restored")
         val row = assertNotNull(fixture.inventory(DELUXE_DOUBLE, date))
         assertTrue(row.remaining <= 0, "still no room left on $date: $row")
         val alert = opsQuery.alerts().single { it.channelReservationId == latest.channelReservationId }
@@ -661,7 +661,7 @@ class DemoConsoleIntegrationTest(
         assertEquals(detected.toSet(), oversold, "oversold")
         assertEquals(2, run.paths("DEDUCTED").size, "deducted within stock")
         assertEquals((1L..5L).toList(), run.requests.mapNotNull { it.inventoryVersion }.sorted(), "lock order")
-        assertEquals(5 to 5L, run.after, "ledger row after")
+        assertEquals(LedgerState(sold = 5, version = 5), run.after, "ledger row after")
         assertTimes(run)
     }
 
@@ -774,10 +774,16 @@ private fun ApiResponse.toScenarioRun(): ScenarioRun =
         body = body,
     )
 
+/** Sold rooms and version of one ledger row, as the run reports it. */
+private data class LedgerState(
+    val sold: Int,
+    val version: Long,
+)
+
 /** A ledger row of the response; an explicit `null` is not a row, since the contract leaves the field out. */
-private fun JsonNode.toLedgerRow(): Pair<Int, Long> {
+private fun JsonNode.toLedgerRow(): LedgerState {
     assertTrue(isObject, "ledger row: $this")
-    return get("sold").intValue() to get("version").longValue()
+    return LedgerState(sold = get("sold").intValue(), version = get("version").longValue())
 }
 
 /** The elements of an array node, or none when the field is missing. */

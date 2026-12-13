@@ -134,7 +134,7 @@ class InventoryQueryApiIntegrationTest(
         assertEquals(200, api.get("api/v1/inventory?from=$DAY_1&to=$last").status)
     }
 
-    /** Reading changes nothing: no version moves and no delivery row is written (rule 11). */
+    /** Reading changes nothing: no version moves and no delivery row is written (docs/design.md, "운영 화면"). */
     @Test
     fun `재고 조회 API (조회는 예약, 재고, Outbox를 바꾸지 않음)`() {
         val before = fixture.contentDigest()

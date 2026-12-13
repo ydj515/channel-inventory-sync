@@ -32,7 +32,7 @@ class OutboxPublisherConfiguration {
                 DeliveryRetryPolicy(
                     backoff = publisher.retryBackoff,
                     maxBackoff = publisher.maxRetryBackoff,
-                    maxAttempts = publisher.maxAttempts,
+                    alertThreshold = publisher.maxAttempts,
                     exhaustedInterval = publisher.exhaustedRetryInterval,
                 ),
             batchSize = publisher.batchSize,

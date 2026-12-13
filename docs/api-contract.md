@@ -211,11 +211,11 @@ Outbox 이벤트 유형은 `OVERBOOKING_DETECTED`이고, 통보형 예약 1건�
 
 ## 조회 API
 
-두 API 모두 읽기만 하며 재고, 예약, Outbox를 바꾸지 않습니다(구현 규칙 11). 운영 화면도 같은 조회 서비스를 씁니다.
+두 API 모두 읽기만 하며 재고, 예약, Outbox를 바꾸지 않습니다(설계 문서의 범위 판단, "운영 화면"). 운영 화면도 같은 조회 서비스를 씁니다.
 
 | 엔드포인트 | 용도 |
 | --- | --- |
-| `GET /api/v1/inventory?roomTypeCode=&from=&to=` | 재고 현황 (설계 문서 "관리자 화면 제외, 재고 조회 API 하나") |
+| `GET /api/v1/inventory?roomTypeCode=&from=&to=` | 재고 현황 (설계 문서의 범위 판단, "관리자 화면") |
 | `GET /api/v1/ops/metrics` | 감지 지연, 차단 지연 지표 |
 
 ### 재고 조회

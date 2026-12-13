@@ -36,7 +36,10 @@ data class OutboxPublisherProperties(
     /** Wait before the first retry of a failed row, doubled per failure up to [maxRetryBackoff]. */
     val retryBackoff: Duration = Duration.ofSeconds(1),
     val maxRetryBackoff: Duration = Duration.ofMinutes(1),
-    /** Failures after which a row is retried only every [exhaustedRetryInterval]. */
+    /**
+     * Failures after which a row raises one alert and is retried only every [exhaustedRetryInterval]: the
+     * alert threshold of the retry policy, not a limit that gives the row up.
+     */
     val maxAttempts: Int = 10,
     val exhaustedRetryInterval: Duration = Duration.ofMinutes(EXHAUSTED_RETRY_MINUTES),
 )

@@ -110,8 +110,8 @@
       <div class="kpi">
         <span>영향받는 숙박일·객실</span><b th:text="|${summary.stays}곳|">1곳</b>
       </div>
-      <div class="kpi" th:classappend="${summary.shortStays > 0} ? 'bad'">
-        <span>후보 객실이 모자란 곳</span><b th:text="|${summary.shortStays}곳|">0곳</b>
+      <div class="kpi" th:classappend="${summary.staysShortOfCandidates > 0} ? 'bad'">
+        <span>후보 객실이 모자란 곳</span><b th:text="|${summary.staysShortOfCandidates}곳|">0곳</b>
       </div>
       <div class="kpi" th:classappend="${#lists.isEmpty(summary.pendingChannels)} ? 'ok' : 'warn'">
         <span>판매 중지를 기다리는 채널</span>

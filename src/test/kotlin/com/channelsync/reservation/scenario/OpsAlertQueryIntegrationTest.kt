@@ -221,10 +221,11 @@ class OpsAlertQueryIntegrationTest(
     }
 
     /**
-     * The screen and the query APIs read without locks (rule 11). A transaction holds the ledger rows of
-     * the booked type and of the candidate type, as a deduction in progress would: the screen, its alert
-     * fragment, the inventory query, the metrics and the alert query (with its candidate lookup) all
-     * answer at once instead of waiting for the lock or the statement timeout.
+     * The screen and the query APIs only read (docs/design.md, "운영 화면"), and they read without locks: this
+     * test is where that is pinned, as the design document does not state it. A transaction holds
+     * the ledger rows of the booked type and of the candidate type, as a deduction in progress would: the
+     * screen, its alert fragment, the inventory query, the metrics and the alert query (with its candidate
+     * lookup) all answer at once instead of waiting for the lock or the statement timeout.
      */
     @Test
     fun `화면에서 알림 3건 확인 (재고 행이 잠겨 있어도 화면과 조회는 기다리지 않음)`() {

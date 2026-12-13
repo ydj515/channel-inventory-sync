@@ -46,20 +46,22 @@ class OutboxPublisher(
      *
      * Each batch is read again from the lowest due id. Every row handled leaves the due set (delivered,
      * superseded, or failed with a retry time after [now]), so the poll ends when a read comes back empty.
-     * Rows committed with an id above the highest one at the start are left for the next poll, so that the
-     * poll ends while reservations keep coming in and the next one comes round to the failed rows again.
+     * The batches read only up to the highest id at the start of the poll, so that the poll ends while
+     * reservations keep coming in and the next one comes round to the failed rows again. Rows above it are
+     * left for the next poll, except the latest version that replaces a superseded snapshot: that one is
+     * sent at once (see [publish]).
      *
      * Only the ids of the last batch are kept, to see that a row handled once is not due again: memory
      * does not grow with the backlog.
      */
     fun publishDue(now: Instant) {
-        val upTo = deliveries.lastId()
+        val maxIdAtPollStart = deliveries.lastId()
         var previous: Set<Long> = emptySet()
         while (true) {
-            val batch = deliveries.due(now, upTo, batchSize)
+            val batch = deliveries.due(now, maxIdAtPollStart, batchSize)
             if (batch.isEmpty()) return
             check(batch.none { it.id in previous }) { "Rows ${batch.map { it.id }} stayed due once published" }
-            batch.forEach { publish(it, now, upTo) }
+            batch.forEach { publish(it, now, maxIdAtPollStart) }
             previous = batch.mapTo(HashSet()) { it.id }
         }
     }
@@ -73,10 +75,11 @@ class OutboxPublisher(
     private fun publish(
         delivery: OutboxDelivery,
         now: Instant,
-        upTo: Long,
+        maxIdAtPollStart: Long,
     ) {
         if (delivery is SnapshotDelivery && deliveries.supersedeIfOutdated(delivery.id)) {
-            deliveries.latestIfDue(delivery.id, now)?.takeIf { it.id > upTo }?.let { deliver(it, now) }
+            // A latest version within the poll's range is reached by a later batch of this poll.
+            deliveries.latestIfDue(delivery.id, now)?.takeIf { it.id > maxIdAtPollStart }?.let { deliver(it, now) }
         } else {
             deliver(delivery, now)
         }
@@ -95,7 +98,7 @@ class OutboxPublisher(
         ) {
             val failures = delivery.attemptCount + 1
             val delay = retryPolicy.retryDelay(failures)
-            if (retryPolicy.reachesLimit(failures)) {
+            if (retryPolicy.shouldAlertOnFailure(failures)) {
                 log.error(
                     "Delivery {} reached the alert threshold of {} failures, still retrying every {}: " +
                         "hand it over to reconciliation or manual reprocessing ({})",
@@ -111,6 +114,9 @@ class OutboxPublisher(
             deliveries.markFailed(delivery.id, failures, now, delay)
             return
         }
+        // Recorded only after the port returned (rule 9), and outside the try: an exception while recording
+        // is not the channel refusing the row, so it is not counted as a failure. If the success record was
+        // not committed, a later poll may send the row again, a duplicate that rule 9 allows.
         deliveries.markDelivered(delivery.id)
     }
 

@@ -89,8 +89,9 @@ class ReservationInputIntegrationTest(
     }
 
     /**
-     * The other refusals of docs/api-contract.md that come before the entry pattern: an unknown
-     * channel (404), an unknown room type and a body that is incomplete or malformed (400).
+     * Not a scenario of docs/scenarios.md. The other refusals of docs/api-contract.md that come before
+     * the entry pattern: an unknown channel (404), an unknown room type and a body that is incomplete or
+     * malformed (400).
      */
     @Test
     fun `refuses unknown codes and malformed bodies without storing a key`() {

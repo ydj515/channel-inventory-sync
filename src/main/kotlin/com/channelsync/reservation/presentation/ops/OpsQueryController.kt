@@ -14,7 +14,7 @@ private val ISO_DATE = Regex("""\d{4}-\d{2}-\d{2}""")
 
 /**
  * Query APIs of docs/api-contract.md, "조회 API". Read-only: they call the query service and nothing
- * else (rule 11).
+ * else (docs/design.md, "운영 화면").
  */
 @RestController
 class OpsQueryController(

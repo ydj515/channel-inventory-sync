@@ -24,8 +24,9 @@ data class AlertRecord(
 )
 
 /**
- * Read-only queries of the ops screen and the query APIs. Nothing here takes a lock or writes a row
- * (rule 11).
+ * Read-only queries of the ops screen and the query APIs: nothing here writes a row (docs/design.md,
+ * "운영 화면"). Nothing takes a lock either, which OpsAlertQueryIntegrationTest pins in
+ * "화면에서 알림 3건 확인".
  */
 interface OpsQueryPort {
     /** Opened ledger rows from [from] to [to], both included, ordered by grade, room type code and date. */

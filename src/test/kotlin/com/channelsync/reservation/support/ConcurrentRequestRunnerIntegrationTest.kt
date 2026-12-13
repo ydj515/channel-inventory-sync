@@ -62,7 +62,7 @@ class ConcurrentRequestRunnerIntegrationTest(
     }
 
     @Test
-    fun `test connections cancel a statement that runs longer than the statement timeout`() {
+    fun `test connections set the statement timeout`() {
         val statementTimeout =
             jdbcClient
                 .sql("SHOW statement_timeout")

@@ -24,33 +24,33 @@ enum class RequestAction { CREATE, CANCEL }
  * Where a request ended inside the application, read from its answer and from the rows it left. The
  * console's flow animation draws each request along its path.
  */
-enum class RequestPath(
-    /** Whether the request took the inventory row lock of its night and changed the ledger. */
-    val changedLedger: Boolean,
-) {
+enum class RequestPath {
     /** Took the row lock and deducted a room that was left. */
-    DEDUCTED(true),
+    DEDUCTED,
 
     /** A notify request that took the row lock and deducted with no room left: detected as overbooked. */
-    OVERSOLD(true),
+    OVERSOLD,
 
-    /** Took the row lock, found no room left and rolled back with its key row (`SOLD_OUT`, `INVENTORY_NOT_OPEN`). */
-    REJECTED(false),
+    /**
+     * Could not deduct one of its nights and rolled back the create with its key row (`SOLD_OUT`,
+     * `INVENTORY_NOT_OPEN`).
+     */
+    REJECTED,
 
     /** A create of a key that was confirmed before: answered from the key row, the ledger untouched. */
-    REPLAYED(false),
+    REPLAYED,
 
     /** A create of a cancelled key: refused at the key row with `ALREADY_CANCELLED`. */
-    ALREADY_CANCELLED(false),
+    ALREADY_CANCELLED,
 
     /** A cancel that arrived before its create: recorded at the key row, the ledger untouched. */
-    CANCEL_RECORDED(false),
+    CANCEL_RECORDED,
 
     /** A cancel of a confirmed reservation: took the row lock and gave the room back. */
-    RESTORED(true),
+    RESTORED,
 
     /** Refused before the key row, e.g. 400 or 404. */
-    REFUSED(false),
+    REFUSED,
 }
 
 /** HTTP status and parsed body of one answer of the reservation API. */

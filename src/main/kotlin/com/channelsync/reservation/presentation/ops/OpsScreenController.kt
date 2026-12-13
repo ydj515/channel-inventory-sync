@@ -23,7 +23,7 @@ data class GridRow(
 )
 
 /**
- * The read-only ops screen (docs/design.md, "운영 화면"). It calls the query service only (rule 11) and
+ * The read-only ops screen (docs/design.md, "운영 화면"). It calls the query service only and
  * has no form: nothing on it changes the ledger.
  *
  * The page leads with what an operator has to do: the overbooked reservations, grouped by room type and

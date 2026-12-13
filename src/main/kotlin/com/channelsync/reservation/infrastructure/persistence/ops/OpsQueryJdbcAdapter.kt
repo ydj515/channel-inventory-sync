@@ -53,9 +53,9 @@ private val BLOCKED_AT =
     """.trimIndent()
 
 /**
- * Plain SQL reads of the ops screen and the query APIs. No row is locked and nothing is written (rule
- * 11): every statement runs on its own connection in autocommit and sees the rows committed when it
- * starts.
+ * Plain SQL reads of the ops screen and the query APIs. Nothing is written (docs/design.md, "운영 화면")
+ * and no row is locked (OpsAlertQueryIntegrationTest, "화면에서 알림 3건 확인"): every statement runs on
+ * its own connection in autocommit and sees the rows committed when it starts.
  *
  * The blocking delay follows the load test (load-test/verify/l2.sql), so the screen and docs/load-test.md
  * measure the same thing.

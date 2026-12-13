@@ -14,7 +14,7 @@ import java.time.temporal.ChronoUnit
 
 /**
  * Read-only queries of the ops screen and the query APIs (task 06). Calls no write path and opens no
- * write transaction (rule 11): each query reads committed rows on its own, so the parts of one screen
+ * write transaction (docs/design.md, "운영 화면"): each query reads committed rows on its own, so the parts of one screen
  * may come from moments a few milliseconds apart.
  */
 @Service

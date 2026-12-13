@@ -96,7 +96,7 @@ class AlertCandidatesIntegrationTest(
      * delivery; the rows before and after it are published in the same poll.
      */
     @Test
-    fun `동기화 무유실 (1) 발행 어댑터가 처음 N회 예외 (필드가 빠진 알림 행은 그 행만 실패하고 뒤의 행은 발행)`() {
+    fun `동기화 무유실 (필드가 빠진 알림 행은 그 행만 실패하고 뒤의 행은 발행)`() {
         detectOverbooking()
         fixture.replaceAlertPayloads("{}")
 
@@ -105,7 +105,7 @@ class AlertCandidatesIntegrationTest(
 
     /** As above, with an alert that reads but names no detected date: it is not sent as an alert. */
     @Test
-    fun `동기화 무유실 (1) 발행 어댑터가 처음 N회 예외 (감지 날짜가 빈 알림 행은 그 행만 실패하고 뒤의 행은 발행)`() {
+    fun `동기화 무유실 (감지 날짜가 빈 알림 행은 그 행만 실패하고 뒤의 행은 발행)`() {
         detectOverbooking()
         fixture.clearAlertDates()
 

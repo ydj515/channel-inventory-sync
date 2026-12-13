@@ -142,7 +142,7 @@ class SyncNoLossIntegrationTest(
      * does a key that keeps changing go without a snapshot for a poll.
      */
     @Test
-    fun `동기화 무유실 (2) 발행기를 멈춘 상태에서 커밋 후 기동 (폴링 중에 커밋된 같은 키의 상위 버전을 낡은 버전 대신 같은 폴링에서 발행)`() {
+    fun `동기화 무유실 (폴링 중에 커밋된 같은 키의 상위 버전을 낡은 버전 대신 같은 폴링에서 발행)`() {
         openNights(NIGHT)
         confirm(CreateRequest("D-0001", DELUXE_DOUBLE, NIGHT, SECOND_NIGHT))
         val newer = mutableListOf<Long>()
@@ -279,7 +279,7 @@ class SyncNoLossIntegrationTest(
      * from the lowest due id and so also comes round to the rows that failed.
      */
     @Test
-    fun `동기화 무유실 (2) 발행기를 멈춘 상태에서 커밋 후 기동 (폴링 중에 커밋된 행은 다음 폴링에서 발행)`() {
+    fun `동기화 무유실 (폴링 중 새 숙박일의 스냅샷이 계속 들어와도 현재 폴링은 끝나고 새 행은 다음 폴링에서 발행)`() {
         openNights(NIGHT)
         confirm(CreateRequest("D-0001", DELUXE_DOUBLE, NIGHT, SECOND_NIGHT))
         val atStart = fixture.deliveries().map { it.id }
