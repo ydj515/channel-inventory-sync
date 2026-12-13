@@ -34,7 +34,9 @@ export function plusDays(date, days) {
 
 /**
  * Sends one create request and counts its result under [tags]. A CONFIRMED body is compared with
- * the one body every CONFIRMED response of the key must have; a difference counts as a mismatch.
+ * the one body every CONFIRMED response of the key must have, and a SOLD_OUT body with the fields
+ * docs/api-contract.md gives a rejection: no `status`, and a `failedStayDate` within the stay. Any
+ * other field, such as an internal mark (rule 11) or a null, counts as a mismatch.
  */
 export function reserve(channel, key, checkIn, checkOut, tags) {
   const res = http.post(
@@ -74,6 +76,17 @@ export function reserve(channel, key, checkIn, checkOut, tags) {
       }
     } else if (body.result === 'REJECTED' && body.reason === 'SOLD_OUT') {
       soldOut.add(1, tags);
+      const failed = body.failedStayDate;
+      const expected = {
+        channelCode: channel,
+        channelReservationId: key,
+        result: 'REJECTED',
+        reason: 'SOLD_OUT',
+        failedStayDate: failed,
+      };
+      if (canonical(body) !== canonical(expected) || !(failed >= checkIn && failed < checkOut)) {
+        bodyMismatches.add(1, tags);
+      }
     } else if (body.result === 'REJECTED') {
       otherRejected.add(1, tags);
     } else {
@@ -97,6 +110,7 @@ export function commonThresholds(requests) {
     status_5xx: ['count==0'],
     transport_errors: ['count==0'],
     body_unreadable: ['count==0'],
+    body_mismatches: ['count==0'],
   };
 }
 

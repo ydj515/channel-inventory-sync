@@ -78,7 +78,12 @@ SELECT check_name, expected, actual,
        CASE WHEN expected = actual THEN 'PASS' ELSE 'FAIL' END AS result
   FROM checks;
 
--- Recorded only, not judged.
+-- Recorded only, not judged. Requests 0..total-1 would take every room if the app handled them one
+-- after another, so a confirmed key from index total on shows that requests overlapped.
+SELECT count(*) AS confirmed_from_index_total
+  FROM reservation
+ WHERE status = 'CONFIRMED' AND substring(channel_reservation_id FROM 4)::int >= :total;
+
 SELECT stay_date, total, sold, version, deductions, confirmed_covering
   FROM (SELECT i.stay_date, i.total, i.sold, i.version,
                (SELECT count(*) FROM reservation_stay_date s

@@ -4,6 +4,11 @@
 --   k6_first_confirmed       CONFIRMED responses to first sends: the confirmed unique keys. L3 has no
 --                            cancel, so a key rejected once is never confirmed later.
 --   k6_body_mismatches       CONFIRMED responses whose body differs from the one body of their key
+--   k6_resends, k6_resend_confirmed, k6_resend_sold_out
+--                            resends and their results. l3.js resends every key whose index is 2
+--                            modulo 5 exactly once (request i % 5 == 4 repeats key i - 2), so a resend
+--                            must be CONFIRMED exactly when its key is confirmed in the database.
+--   total                    rooms per stay date
 --   k6_4xx, k6_5xx, k6_transport_errors
 
 WITH nights AS (
@@ -25,6 +30,11 @@ per_date AS (
       FROM room_inventory i
 ),
 checks (check_name, expected, actual) AS (
+    SELECT 'DB 확정 예약 수 = 재고', :total::bigint,
+           (SELECT count(*) FROM reservation WHERE status = 'CONFIRMED')
+    UNION ALL
+    SELECT 'sold > total인 날짜 수', 0, (SELECT count(*) FROM per_date WHERE sold > total)
+    UNION ALL
     SELECT '확정 응답을 받은 고유 키 수 = DB 확정 예약 수',
            (SELECT count(*) FROM reservation WHERE status = 'CONFIRMED'), :k6_first_confirmed::bigint
     UNION ALL
@@ -44,6 +54,14 @@ checks (check_name, expected, actual) AS (
              WHERE r.status <> 'CONFIRMED')
     UNION ALL
     SELECT '같은 키의 확정 응답 중 본문이 다른 응답 수', 0, :k6_body_mismatches::bigint
+    UNION ALL
+    SELECT '재전송 확정 응답 수 = 재전송한 키 중 DB 확정 예약 수',
+           (SELECT count(*) FROM reservation
+             WHERE status = 'CONFIRMED' AND substring(channel_reservation_id FROM 4)::int % 5 = 2),
+           :k6_resend_confirmed::bigint
+    UNION ALL
+    SELECT '재전송 SOLD_OUT 수 = 재전송 수 - 재전송 확정 수', :k6_resends::bigint - :k6_resend_confirmed::bigint,
+           :k6_resend_sold_out::bigint
     UNION ALL
     SELECT '4xx 응답 수', 0, :k6_4xx::bigint
     UNION ALL

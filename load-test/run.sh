@@ -10,7 +10,8 @@
 #   1. reset the inventory and reservations (load-test/reset.sql) and keep the start counts
 #   2. run the k6 script of the scenario
 #   3. wait until the publisher has no PENDING or FAILED row left, at most DRAIN_TIMEOUT_SECONDS
-#   4. count the deadlock retries the app logged during the run
+#   4. count the deadlock retries the app logged during the run; while k6 runs, sample every 0.1 s how
+#      many app connections are active and how many wait for a lock (recorded only)
 #   5. run the verify queries of the scenario
 #
 # Raw output goes to load-test/results/<scenario>-<time>/ (RESULT_ROOT overrides the parent). The
@@ -29,9 +30,9 @@ BLOCK_P95_LIMIT_MS="${BLOCK_P95_LIMIT_MS:-5000}"
 
 K6_ENV=()
 case "$SCENARIO" in
-  L1 | L3) DATES=2 TOTAL=100 ;;
-  L1B) DATES=2 TOTAL=100 K6_ENV=(-e REQUESTS=5000 -e DURATION_SECONDS=2 -e PRE_ALLOCATED_VUS=1500) ;;
-  L2) DATES=1 TOTAL=50 ;;
+  L1 | L3) DATES=2 TOTAL=100 DURATION_SECONDS=30 ;;
+  L1B) DATES=2 TOTAL=100 DURATION_SECONDS=2 K6_ENV=(-e REQUESTS=5000 -e DURATION_SECONDS=2 -e PRE_ALLOCATED_VUS=1500) ;;
+  L2) DATES=1 TOTAL=50 DURATION_SECONDS=20 ;;
   *) echo "unknown scenario: $SCENARIO" >&2; exit 2 ;;
 esac
 # L1B runs the script and the verify query of L1.
@@ -72,6 +73,15 @@ psql_db -v first_date="$FIRST_DATE" -v dates="$DATES" -v total="$TOTAL" -f - < "
 log_offset=0
 [[ -f "$APP_LOG" ]] && log_offset=$(wc -c < "$APP_LOG")
 
+# One line "<lock waits> <active>" per sample of the app's connections, for the k6 run and 3 s more.
+# Recorded only: a sign of how many requests really overlapped and contended for a row lock.
+printf '%s\n' "SELECT count(*) FILTER (WHERE wait_event_type = 'Lock') || ' ' || count(*) FILTER (WHERE state = 'active')
+  FROM pg_stat_activity
+ WHERE datname = current_database() AND application_name = 'PostgreSQL JDBC Driver'
+\\watch i=0.1 c=$(( (DURATION_SECONDS + 3) * 10 ))" \
+  | psql_db -tA -P pager=off -f - > "$RESULT_DIR/db-activity.txt" 2>&1 &
+sampler=$!
+
 echo "== k6 $SCENARIO"
 set +e
 k6 run --quiet -e BASE_URL="$BASE_URL" -e FIRST_DATE="$FIRST_DATE" -e RESULT_DIR="$RESULT_DIR" \
@@ -79,6 +89,12 @@ k6 run --quiet -e BASE_URL="$BASE_URL" -e FIRST_DATE="$FIRST_DATE" -e RESULT_DIR
 k6_status=${PIPESTATUS[0]}
 set -e
 echo "k6_exit=$k6_status" >> "$RESULT_DIR/env.txt"
+set +e
+wait "$sampler"
+awk 'NF == 2 { n++; if ($1 > l) l = $1; if ($2 > a) a = $2 }
+     END { printf "db_samples=%d db_lock_waits_max=%d db_active_max=%d\n", n, l, a }' \
+  "$RESULT_DIR/db-activity.txt" | tee -a "$RESULT_DIR/env.txt"
+set -e
 
 echo "== drain"
 drain_started=$(date +%s)
@@ -90,11 +106,16 @@ while :; do
 done
 echo "drain_left=$left drain_waited_seconds=$waited" | tee -a "$RESULT_DIR/env.txt"
 
-deadlock_retries=0
-if [[ -f "$APP_LOG" ]]; then
+# Counted only from the part of the log written during the run. A missing, truncated or silent log
+# (the app logs every delivered snapshot) leaves the count unknown instead of 0.
+log_size=0
+[[ -f "$APP_LOG" ]] && log_size=$(wc -c < "$APP_LOG")
+if [[ ! -f "$APP_LOG" || $log_size -le $log_offset ]]; then
+  deadlock_retries="unavailable (log $APP_LOG missing or not written during the run)"
+else
   deadlock_retries=$(tail -c +"$((log_offset + 1))" "$APP_LOG" | grep -c 'Deadlock in attempt' || true)
 fi
-echo "deadlock_retries=$deadlock_retries" | tee -a "$RESULT_DIR/env.txt"
+echo "deadlock_retries=$deadlock_retries app_log_bytes_read=$((log_size - log_offset))" | tee -a "$RESULT_DIR/env.txt"
 echo "finished_at=$(date '+%Y-%m-%dT%H:%M:%S%z')" >> "$RESULT_DIR/env.txt"
 
 # shellcheck disable=SC1091
@@ -104,6 +125,8 @@ echo "== verify"
 psql_db -v first_date="$FIRST_DATE" -v total="$TOTAL" -v block_p95_limit_ms="$BLOCK_P95_LIMIT_MS" \
   -v k6_requests="$K6_REQUESTS" -v k6_confirmed="$K6_CONFIRMED" -v k6_sold_out="$K6_SOLD_OUT" \
   -v k6_first_confirmed="${K6_FIRST_CONFIRMED:-0}" -v k6_body_mismatches="$K6_BODY_MISMATCHES" \
+  -v k6_resends="${K6_RESENDS:-0}" -v k6_resend_confirmed="${K6_RESEND_CONFIRMED:-0}" \
+  -v k6_resend_sold_out="${K6_RESEND_SOLD_OUT:-0}" \
   -v k6_4xx="$K6_4XX" -v k6_5xx="$K6_5XX" -v k6_transport_errors="$K6_TRANSPORT_ERRORS" \
   -f - < "$LOAD/verify/$lower.sql" | tee "$RESULT_DIR/verify.txt"
 

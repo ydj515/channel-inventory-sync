@@ -78,6 +78,38 @@ WITH checks (check_name, expected, actual) AS (
                 OR i.sold <> (SELECT count(DISTINCT d.version) FROM deduction d WHERE d.stay_date = i.stay_date)
                 OR i.sold <> (SELECT coalesce(max(d.version), 0) FROM deduction d WHERE d.stay_date = i.stay_date))
     UNION ALL
+    SELECT 'D의 sold와 버전 = 차감 기록 수',
+           (SELECT count(*) FROM reservation_stay_date WHERE deducted AND stay_date = :'first_date'::date),
+           (SELECT sold FROM room_inventory WHERE stay_date = :'first_date'::date
+               AND sold = version)
+    UNION ALL
+    SELECT 'D의 sold = DB 확정 예약 수', (SELECT count(*) FROM reservation WHERE status = 'CONFIRMED'),
+           (SELECT sold FROM room_inventory WHERE stay_date = :'first_date'::date)
+    UNION ALL
+    SELECT '숙박일 행과 차감이 정확히 하나가 아닌 확정 예약 수', 0,
+           (SELECT count(*)
+              FROM reservation r
+             WHERE r.status = 'CONFIRMED'
+               AND ((SELECT count(*) FILTER (WHERE s.deducted AND s.stay_date = :'first_date'::date)
+                       FROM reservation_stay_date s WHERE s.reservation_id = r.id) <> 1
+                    OR (SELECT count(*) FROM reservation_stay_date s WHERE s.reservation_id = r.id) <> 1))
+    UNION ALL
+    SELECT '스냅샷 행이 없는 (차감 버전, 대상 채널) 조합 수', 0,
+           (SELECT count(*)
+              FROM room_inventory i
+             CROSS JOIN generate_series(1, i.version) AS v (version)
+             CROSS JOIN channel c
+             WHERE NOT EXISTS (SELECT 1 FROM outbox_delivery o
+                                WHERE o.event_type = 'INVENTORY_SNAPSHOT' AND o.target_channel = c.code
+                                  AND o.room_type_id = i.room_type_id AND o.stay_date = i.stay_date
+                                  AND o.version = v.version))
+    UNION ALL
+    SELECT '잔여가 GREATEST(total - 버전, 0)과 다른 스냅샷 행 수', 0,
+           (SELECT count(*)
+              FROM outbox_delivery o
+              JOIN room_inventory i ON i.room_type_id = o.room_type_id AND i.stay_date = o.stay_date
+             WHERE o.event_type = 'INVENTORY_SNAPSHOT' AND o.available <> greatest(i.total - o.version, 0))
+    UNION ALL
     SELECT '사전 확보형 초과 건수', 0,
            (SELECT count(*) FROM oversold WHERE channel_type = 'PRE_RESERVE')
     UNION ALL

@@ -31,7 +31,8 @@ export const options = {
     'result_confirmed{send:first}': ['count>0'],
     'result_confirmed{send:resend}': ['count>0'],
     'http_reqs{send:resend}': [`count==${Math.floor(REQUESTS / 5)}`],
-    body_mismatches: ['count==0'],
+    // Defined so that the summary carries the resend sold-out count for the verify query.
+    'result_rejected_sold_out{send:resend}': ['count>=0'],
   },
 };
 
@@ -53,5 +54,7 @@ export function handleSummary(data) {
   return summary(data, {
     K6_FIRST_CONFIRMED: 'result_confirmed{send:first}',
     K6_RESEND_CONFIRMED: 'result_confirmed{send:resend}',
+    K6_RESEND_SOLD_OUT: 'result_rejected_sold_out{send:resend}',
+    K6_RESENDS: 'http_reqs{send:resend}',
   });
 }
