@@ -1,0 +1,15 @@
+TRUNCATE TABLE
+ next_delivery_id 
+------------------
+             8072
+(1 row)
+
+INSERT 0 1
+INSERT 0 4
+INSERT 0 4
+INSERT 0 1
+ inventory_rows | inventory_total | inventory_sold | reservation_rows | stay_date_rows | outbox_rows 
+----------------+-----------------+----------------+------------------+----------------+-------------
+              1 |              50 |              0 |                0 |              0 |           0
+(1 row)
+
