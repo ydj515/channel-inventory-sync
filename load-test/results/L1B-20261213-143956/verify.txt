@@ -1,0 +1,28 @@
+                     check_name                      | expected | actual | result 
+-----------------------------------------------------+----------+--------+--------
+ DB 확정 예약 수 = 재고                              |      100 |    100 | PASS
+ k6 CONFIRMED 수 = DB 확정 예약 수                   |      100 |    100 | PASS
+ k6 SOLD_OUT 수 = 요청 수 - CONFIRMED 수             |     4900 |   4900 | PASS
+ D의 sold = total                                    |      100 |    100 | PASS
+ sold > total인 날짜 수                              |        0 |      0 | PASS
+ sold가 그 날짜를 포함한 확정 예약 수와 다른 날짜 수 |        0 |      0 | PASS
+ sold가 차감 기록 수와 다른 날짜 수                  |        0 |      0 | PASS
+ 차감 버전이 1..n으로 이어지지 않는 날짜 수          |        0 |      0 | PASS
+ 확정 외 상태의 예약 행 수(거절은 롤백)              |        0 |      0 | PASS
+ 숙박일마다 한 번씩 차감되지 않은 확정 예약 수       |        0 |      0 | PASS
+ 4xx 응답 수                                         |        0 |      0 | PASS
+ 5xx 응답 수                                         |        0 |      0 | PASS
+ 전송 오류 수                                        |        0 |      0 | PASS
+(13 rows)
+
+ confirmed_from_index_total 
+----------------------------
+                         11
+(1 row)
+
+ stay_date  | total | sold | version | deductions | confirmed_covering 
+------------+-------+------+---------+------------+--------------------
+ 2027-06-01 |   100 |  100 |     100 |        100 |                100
+ 2027-06-02 |   100 |   48 |      48 |         48 |                 48
+(2 rows)
+

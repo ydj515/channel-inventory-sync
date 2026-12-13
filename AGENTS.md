@@ -55,6 +55,7 @@
 - `mise run verify`: lint, 테스트, Konsist, Kover(라인 80%, 분기 70%). 작업 완료의 기준입니다. `mise run ci`는 이 명령의 별칭입니다.
 - `mise run format`: ktlint 자동 정렬
 - `mise run dev`, `mise run db:up`, `mise run db:down`: 로컬 실행
+- `mise run load:app`, `mise run load <L1|L1B|L2|L3>`: 부하 테스트. `db:up`의 PostgreSQL에 앱을 붙여 띄우고, 시나리오마다 초기화, k6 실행, 대조 쿼리를 돌립니다(작업 07).
 - `git config core.hooksPath .githooks`: `.githooks/`의 훅을 연결합니다. 클론마다 한 번 실행합니다.
 
 ## 언어

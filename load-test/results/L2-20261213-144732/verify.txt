@@ -1,0 +1,50 @@
+                              check_name                               | expected | actual | result 
+-----------------------------------------------------------------------+----------+--------+--------
+ k6 CONFIRMED 수 = DB 확정 예약 수                                     |     1025 |   1025 | PASS
+ 확정 외 상태의 예약 행 수(거절은 롤백)                                |        0 |      0 | PASS
+ 차감 버전이 1..n으로 이어지지 않는 날짜 수                            |        0 |      0 | PASS
+ D의 sold와 버전 = 차감 기록 수                                        |     1025 |   1025 | PASS
+ D의 sold = DB 확정 예약 수                                            |     1025 |   1025 | PASS
+ 숙박일 행과 차감이 정확히 하나가 아닌 확정 예약 수                    |        0 |      0 | PASS
+ 스냅샷 행이 없는 (차감 버전, 대상 채널) 조합 수                       |        0 |      0 | PASS
+ 잔여가 GREATEST(total - 버전, 0)과 다른 스냅샷 행 수                  |        0 |      0 | PASS
+ 사전 확보형 초과 건수                                                 |        0 |      0 | PASS
+ 통보형 초과가 일어났는지(1이면 일어남)                                |        1 |      1 | PASS
+ OVERBOOKING_DETECTED 수 = 통보형 초과 건수                            |      975 |    975 | PASS
+ 초과했는데 표시가 없거나 초과 없이 표시된 예약 수                     |        0 |      0 | PASS
+ 오버부킹 표시가 있는데 감지 이벤트가 없는 예약 수                     |        0 |      0 | PASS
+ 최종 스냅샷의 잔여가 0이 아니거나 최신 버전으로 전달되지 않은 채널 수 |        0 |      0 | PASS
+ 측정 종료 시 PENDING 또는 FAILED 전달 행 수                           |        0 |      0 | PASS
+ 차단 지연 표본 수 = 통보형 초과 건수 x 초과 날짜                      |      975 |    975 | PASS
+ 전달되지 않은 차단 지연 표본 수                                       |        0 |      0 | PASS
+ 차단 지연 p95(ms)가 기준값 이하인지(1이면 이하)                       |        1 |      1 | PASS
+ 4xx 응답 수                                                           |        0 |      0 | PASS
+ 5xx 응답 수                                                           |        0 |      0 | PASS
+ 전송 오류 수                                                          |        0 |      0 | PASS
+(21 rows)
+
+       metric       | samples |  p50  |  p95  |  max   
+--------------------+---------+-------+-------+--------
+ blocking_delay_ms  |     975 | 307.7 | 985.6 | 1091.3
+ detection_delay_ms |     975 |   2.6 |   5.1 |   41.6
+(2 rows)
+
+ channel_type |  status   | overbooked | reservations 
+--------------+-----------+------------+--------------
+ NOTIFY       | CONFIRMED | f          |           25
+ NOTIFY       | CONFIRMED | t          |          975
+ PRE_RESERVE  | CONFIRMED | f          |           25
+(3 rows)
+
+      event_type      |   status   | rows 
+----------------------+------------+------
+ INVENTORY_SNAPSHOT   | DELIVERED  | 1092
+ INVENTORY_SNAPSHOT   | SUPERSEDED | 3008
+ OVERBOOKING_DETECTED | DELIVERED  |  975
+(3 rows)
+
+ stay_date  | total | sold | version 
+------------+-------+------+---------
+ 2027-06-01 |    50 | 1025 |    1025
+(1 row)
+

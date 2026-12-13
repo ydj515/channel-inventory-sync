@@ -101,5 +101,6 @@ mise 없이 실행하려면 JDK 21을 설치한 뒤 `./gradlew check`로 같은 
 | [구현 규칙](docs/implementation-rules.md) | 진입 패턴, 락 순서, 거절 롤백 등 불변 규칙 11개와 금지 사항 |
 | [검증 시나리오](docs/scenarios.md) | 통합 테스트 하나에 대응하는 전체 시나리오 |
 | [API 계약](docs/api-contract.md) | 상태 코드, 응답 본문, 오류 코드, 내부 이벤트 |
+| [부하 테스트 실측](docs/load-test.md) | L1~L3 부하에서의 정합성 판정, 차단 지연과 응답 시간, 측정 환경과 한계 |
 | [작업 단위](tasks/README.md) | 작업 순서, 진행 상황, 테스트 우선 커밋 규칙 |
 | [AI 활용과 검토 과정](AI_USAGE.md) | AI에 맡긴 것과 작성자가 결정한 것, AI 오류, 의사결정 기록 |

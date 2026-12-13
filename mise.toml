@@ -3,6 +3,8 @@ min_version = "2026.9.18"
 
 [tools]
 java = "temurin-21.0.13.1+2.0.LTS"
+# Load generator of task 07 (load-test/).
+k6 = "2.4.0"
 
 [env]
 APP_ENV = "local"
@@ -76,3 +78,23 @@ about "mise run db:down: Stops and removes the compose containers. The data volu
 '''
 depends = ["guard:local"]
 run = "docker compose down"
+
+[tasks."load:app"]
+description = "Run the app against the compose PostgreSQL for the load test"
+usage = '''
+about "mise run load:app: Starts the app with bootRun against the PostgreSQL of mise run db:up, with the pool size and polling interval that docs/load-test.md records. Logs also go to build/load-test/app.log, where mise run load counts the deadlock retries."
+'''
+depends = ["guard:local"]
+env = { SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE = "30", RESERVATION_OUTBOX_PUBLISHER_POLL_INTERVAL = "1s", LOGGING_FILE_NAME = "build/load-test/app.log" }
+run = "./gradlew bootRun"
+
+[tasks.load]
+description = "Run one load test scenario and check the database"
+usage = '''
+about "mise run load <L1|L1B|L2|L3>: Resets the inventory and reservations of the compose PostgreSQL, runs the k6 script of the scenario against the app of mise run load:app, waits for the publisher to drain the outbox, and runs the verify queries. Raw output goes to load-test/results/."
+arg "<scenario>" help="Scenario of tasks/07-load-test.md" {
+  choices "L1" "L1B" "L2" "L3"
+}
+'''
+depends = ["guard:local"]
+run = 'load-test/run.sh "${usage_scenario}"'
