@@ -71,7 +71,7 @@ class OutboxPublisher(
         upTo: Long,
     ) {
         if (delivery is SnapshotDelivery && deliveries.supersedeIfOutdated(delivery.id)) {
-            deliveries.latestDueOf(delivery.id, now)?.takeIf { it.id > upTo }?.let { deliver(it, now) }
+            deliveries.latestIfDue(delivery.id, now)?.takeIf { it.id > upTo }?.let { deliver(it, now) }
         } else {
             deliver(delivery, now)
         }

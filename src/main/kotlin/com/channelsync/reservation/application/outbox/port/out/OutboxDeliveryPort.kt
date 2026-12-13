@@ -41,10 +41,11 @@ interface OutboxDeliveryPort {
     fun supersedeIfOutdated(id: Long): Boolean
 
     /**
-     * The highest version of the key of snapshot row [id] that is due at [now], if any: the row to send in
-     * place of one that was superseded.
+     * The highest version of the key of snapshot row [id], in any state, if it is due at [now]: the row to
+     * send in place of one that was superseded. Nothing when the highest version waits for its retry or
+     * was already sent, so that a version below it, already stale, is never sent instead.
      */
-    fun latestDueOf(
+    fun latestIfDue(
         id: Long,
         now: Instant,
     ): OutboxDelivery?

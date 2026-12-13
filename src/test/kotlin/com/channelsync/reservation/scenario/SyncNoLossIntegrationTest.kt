@@ -2,6 +2,7 @@ package com.channelsync.reservation.scenario
 
 import com.channelsync.reservation.application.outbox.service.OutboxPublisher
 import com.channelsync.reservation.domain.outbox.model.InventorySnapshot
+import com.channelsync.reservation.support.ChannelUnavailableException
 import com.channelsync.reservation.support.CreateRequest
 import com.channelsync.reservation.support.DELUXE_DOUBLE
 import com.channelsync.reservation.support.DIRECT
@@ -158,6 +159,46 @@ class SyncNoLossIntegrationTest(
         assertTrue(channels.sendCalls.none { it.channelCode == OTA_A && it.version == 1L }, "no stale remainder")
         assertEquals(DELIVERED, rowOf(newer.single()).status, "sent in the same poll")
         assertEquals(snapshot(OTA_A, NIGHT, available = TOTAL - 2, version = 2), held(OTA_A, NIGHT))
+        fixture.deliveries().forEach { assertTrue(it.status in setOf(DELIVERED, SUPERSEDED), "published: $it") }
+        fixture.channelCodes().forEach { assertNotNull(held(it, NIGHT), "$it took a snapshot in this poll") }
+    }
+
+    /**
+     * Two stale versions of a key are in the poll, and two higher ones are committed while it runs. The
+     * first stale one is replaced by the highest, whose delivery fails; the second must not then be
+     * replaced by the one in between, whose remainder is already stale. Once the retry is due, the highest
+     * version is delivered and the one in between is superseded.
+     */
+    @Test
+    fun `동기화 무유실 (4) 최신 버전이 FAILED가 된 뒤 어댑터 복구 (재시도를 기다리는 최신 버전 대신 낮은 버전을 보내지 않음)`() {
+        fixture.insertSnapshotDelivery(DIRECT, DELUXE_DOUBLE, NIGHT, available = 3, version = 1)
+        fixture.insertSnapshotDelivery(OTA_A, DELUXE_DOUBLE, NIGHT, available = 3, version = 1)
+        fixture.insertSnapshotDelivery(OTA_A, DELUXE_DOUBLE, NIGHT, available = 2, version = 2)
+        val committedDuringPoll = mutableListOf<Long>()
+        channels.beforeTaking { taking ->
+            if (committedDuringPoll.isEmpty() && taking.channelCode == DIRECT) {
+                committedDuringPoll += fixture.insertSnapshotDelivery(OTA_A, DELUXE_DOUBLE, NIGHT, 1, version = 3)
+                committedDuringPoll += fixture.insertSnapshotDelivery(OTA_A, DELUXE_DOUBLE, NIGHT, 0, version = 4)
+            }
+            if (taking.channelCode == OTA_A && taking.version == 4L && channels.sendCalls.count { it == taking } == 1) {
+                throw ChannelUnavailableException("OTA_A refuses version 4 once")
+            }
+        }
+        val pollAt = fixture.databaseNow()
+
+        publisher.publishDue(pollAt)
+
+        val (between, highest) = committedDuringPoll.map(::rowOf)
+        assertEquals(FAILED, highest.status, "$highest")
+        assertEquals(PENDING, between.status, "not sent in place of the highest: $between")
+        assertTrue(channels.sendCalls.none { it.channelCode == OTA_A && it.version < 4L }, "${channels.sendCalls}")
+
+        channels.beforeTaking(null)
+        publisher.publishDue(pollAt.plus(NEXT_DAY))
+
+        assertEquals(DELIVERED, rowOf(highest.id).status)
+        assertEquals(SUPERSEDED, rowOf(between.id).status)
+        assertEquals(snapshot(OTA_A, NIGHT, available = 0, version = 4), held(OTA_A, NIGHT))
     }
 
     /**
@@ -178,6 +219,10 @@ class SyncNoLossIntegrationTest(
         val failed = fixture.deliveries().single { it.status == FAILED }
         val retryAt = assertNotNull(failed.nextRetryAt)
         assertTrue(!retryAt.isBefore(before.plus(backoff)), "the backoff counts from the failure: $failed")
+
+        publisher.publishDue(retryAt)
+
+        fixture.deliveries().forEach { assertEquals(DELIVERED, it.status, "$it") }
     }
 
     /**

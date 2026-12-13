@@ -19,7 +19,8 @@ data class DeliveryRetryPolicy(
     val exhaustedInterval: Duration,
 ) {
     init {
-        require(!backoff.isNegative && !backoff.isZero) { "backoff must be positive, got $backoff" }
+        // The retry time is stored to the millisecond: a shorter wait would be none at all.
+        require(backoff >= Duration.ofMillis(1)) { "backoff must be at least 1ms, got $backoff" }
         require(maxBackoff >= backoff) { "maxBackoff $maxBackoff is below backoff $backoff" }
         require(maxAttempts >= 1) { "maxAttempts must be at least 1, got $maxAttempts" }
         require(exhaustedInterval >= maxBackoff) { "exhaustedInterval $exhaustedInterval is below $maxBackoff" }

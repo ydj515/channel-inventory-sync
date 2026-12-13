@@ -84,7 +84,8 @@ class OutboxDeliveryJdbcAdapter(
             ).param("id", id)
             .update() == 1
 
-    override fun latestDueOf(
+    /** The highest version is picked first, in any state, and only then checked for being due. */
+    override fun latestIfDue(
         id: Long,
         now: Instant,
     ): OutboxDelivery? =
@@ -92,18 +93,22 @@ class OutboxDeliveryJdbcAdapter(
             .sql(
                 """
                 SELECT $DELIVERY_COLUMNS
-                  FROM outbox_delivery base
-                  JOIN outbox_delivery o
-                    ON o.event_type = 'INVENTORY_SNAPSHOT'
-                   AND o.target_channel = base.target_channel
-                   AND o.room_type_id = base.room_type_id
-                   AND o.stay_date = base.stay_date
+                  FROM outbox_delivery o
                   LEFT JOIN room_type rt ON rt.id = o.room_type_id
-                 WHERE base.id = :id
+                 WHERE o.id = (
+                         SELECT latest.id
+                           FROM outbox_delivery base
+                           JOIN outbox_delivery latest
+                             ON latest.event_type = 'INVENTORY_SNAPSHOT'
+                            AND latest.target_channel = base.target_channel
+                            AND latest.room_type_id = base.room_type_id
+                            AND latest.stay_date = base.stay_date
+                          WHERE base.id = :id
+                          ORDER BY latest.version DESC
+                          LIMIT 1
+                       )
                    AND o.status IN ('PENDING', 'FAILED')
                    AND (o.status = 'PENDING' OR o.next_retry_at <= :now)
-                 ORDER BY o.version DESC
-                 LIMIT 1
                 """.trimIndent(),
             ).param("id", id)
             .param("now", now.atOffset(ZoneOffset.UTC))
