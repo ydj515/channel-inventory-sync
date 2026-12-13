@@ -47,7 +47,8 @@ private const val SUPERSEDED = "SUPERSEDED"
  * ends an old snapshot only with a higher version of the same channel, room type and night (rule 9).
  *
  * The polling scheduler is off in tests; each test calls [OutboxPublisher.publishDue] itself and passes
- * the time of the poll, so that a failed row becomes due without the test sleeping.
+ * the time of the poll, so that a failed row becomes due without the test sleeping. A test that only
+ * needs a poll at the present calls [OutboxPublisher.publishDueNow], as the scheduler does.
  */
 @IntegrationTest
 class SyncNoLossIntegrationTest(
@@ -166,7 +167,7 @@ class SyncNoLossIntegrationTest(
     /**
      * The channel failed version 1, and version 2 of the same key is committed before the retry. Once
      * the channel is back, the retry does not send the failed version again: it is superseded by version
-     * 2, which is delivered. The poll is timed by the database clock, as the scheduler times it.
+     * 2, which is delivered.
      */
     @Test
     fun `동기화 무유실 (4) 최신 버전이 FAILED가 된 뒤 어댑터 복구 (실패한 낡은 버전은 상위 버전으로 대체되고 다시 보내지 않음)`() {
