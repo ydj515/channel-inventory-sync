@@ -83,8 +83,10 @@ AI의 권장이나 결과를 작성자가 다시 묻거나, 고치거나, 따르
 ```
 AGENTS.md          에이전트 진입 문서. 정본 문서 목록, 불변 규칙 / 위임 규칙 2계층, 실행 판단의 기본 동작
 tasks/             작업 단위. 완료 조건 = 통과해야 할 검증 시나리오
-.claude/agents/    Claude 리뷰어 2명. 동시성(구현 규칙 준수), 계약·시나리오(API 계약, assertion 대응)
+.claude/agents/    Claude diff 리뷰어 2명. 동시성(구현 규칙 준수), 계약·시나리오(API 계약, assertion 대응)
+                   문서 어긋남 리뷰어 1명. 이터레이션 끝에 코드와 문서를 양방향 대조
 .claude/skills/    작업 진입점 task-cycle. 위임과 worktree는 작업마다 AI가 판단, 작성자가 주체인 단계 앞에서 정지
+                   이터레이션 끝 점검 drift-review. 코드와 문서의 어긋남을 리뷰받고 고침, 계약 변경은 작성자에게 질문
 (플러그인)          Codex 교차 리뷰. /codex:adversarial-review
 .codex/config.toml Codex 리뷰에 쓰는 모델과 추론 강도 고정
 .githooks/         구현 커밋에서 Codex 교차 리뷰를 시작하는 post-commit 훅. 결과 반영과 재리뷰는 AI가 이어서 진행

@@ -45,8 +45,8 @@
 - `compose.yaml`, `Dockerfile`, `demo/`: PostgreSQL과 앱 실행, 운영 화면 시연 스크립트
 - `load-test/`: k6 시나리오, 실행 스크립트(`run.sh`), 대조 쿼리(`verify/`), 원자료(`results/`)
 - `tasks/`: 작업 단위 정의
-- `.claude/agents/`: 구현 후 작업마다 호출하는 리뷰어. `concurrency-reviewer`는 구현 규칙 준수, `spec-reviewer`는 API 계약과 시나리오 assertion을 봅니다.
-- `.claude/skills/`: `task-cycle`은 작업 하나를 `tasks/README.md`의 진행 절차대로 진행하는 진입점입니다. 위임과 worktree는 작업마다 스스로 판단하고, 작성자가 주체인 단계 앞에서 멈춥니다.
+- `.claude/agents/`: 리뷰어. `concurrency-reviewer`는 구현 규칙 준수, `spec-reviewer`는 API 계약과 시나리오 assertion을 구현 후 작업마다 봅니다. `doc-drift-reviewer`는 변경 범위의 코드와 문서가 어긋난 곳을 양방향으로 봅니다.
+- `.claude/skills/`: `task-cycle`은 작업 하나를 `tasks/README.md`의 진행 절차대로 진행하는 진입점입니다. 위임과 worktree는 작업마다 스스로 판단하고, 작성자가 주체인 단계 앞에서 멈춥니다. `drift-review`는 이터레이션 끝에 코드와 문서의 어긋남을 리뷰받고 고치는 진입점으로, task-cycle의 기록 단계와 마무리의 문서 정리에서 부릅니다.
 - `.githooks/`: git 훅. `post-commit`은 `Resolves-Expected-Failure:` 트레일러가 붙은 커밋에서 Codex 리뷰를 백그라운드로 시작합니다. 결과를 읽어 반영하고 재리뷰하는 일은 AI가 이어서 합니다(`tasks/README.md` 4단계의 Codex 반영 루프). 훅은 `node`와 설치된 Codex 플러그인이 있어야 리뷰를 시작하고, 없으면 건너뜁니다.
 - `.github/workflows/ci.yml`: main과 PR에서 `mise run ci`를 실행합니다.
 
