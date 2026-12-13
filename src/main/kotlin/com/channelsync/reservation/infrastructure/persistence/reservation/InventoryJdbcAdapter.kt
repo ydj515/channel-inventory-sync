@@ -34,6 +34,22 @@ class InventoryJdbcAdapter(
             .optional()
             .orElse(null)
 
+    override fun isOpen(
+        roomTypeId: Long,
+        stayDate: LocalDate,
+    ): Boolean =
+        jdbcClient
+            .sql(
+                """
+                SELECT EXISTS (
+                  SELECT 1 FROM room_inventory WHERE room_type_id = :roomTypeId AND stay_date = :stayDate
+                )
+                """.trimIndent(),
+            ).param("roomTypeId", roomTypeId)
+            .param("stayDate", stayDate)
+            .query(Boolean::class.java)
+            .single()
+
     override fun restore(
         roomTypeId: Long,
         stayDate: LocalDate,

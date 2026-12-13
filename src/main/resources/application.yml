@@ -11,6 +11,8 @@ spring:
 
 reservation:
   max-nights: ${RESERVATION_MAX_NIGHTS:30}
+  deadlock-retry:
+    max-attempts: ${RESERVATION_DEADLOCK_RETRY_MAX_ATTEMPTS:3}
 
 server:
   port: ${SERVER_PORT:8080}

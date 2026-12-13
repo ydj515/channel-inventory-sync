@@ -22,6 +22,11 @@ class RowLock private constructor(
         connection.rollback()
     }
 
+    /** Ends the holding transaction and keeps what it changed. */
+    fun commit() {
+        connection.commit()
+    }
+
     /**
      * Runs [block] while the lock is held and releases the lock when [block] fails.
      *
@@ -55,6 +60,29 @@ class RowLock private constructor(
             acquire(
                 dataSource,
                 "SELECT 1 FROM room_inventory WHERE room_type_id = ? AND stay_date = ? FOR UPDATE",
+                listOf(roomTypeId, stayDate),
+            ) { "Inventory of room type $roomTypeId on $stayDate is not open" }
+
+        /**
+         * Takes one room of [stayDate] in a new transaction and holds the row until [commit] or [release].
+         *
+         * Stands for another reservation whose deduction has not committed yet: a request that reaches
+         * the row waits, and after [commit] sees the room as taken.
+         *
+         * @throws IllegalStateException when the date is not open
+         */
+        fun deductingInventory(
+            dataSource: DataSource,
+            roomTypeId: Long,
+            stayDate: LocalDate,
+        ): RowLock =
+            acquire(
+                dataSource,
+                """
+                UPDATE room_inventory SET sold = sold + 1, version = version + 1
+                 WHERE room_type_id = ? AND stay_date = ?
+                RETURNING 1
+                """.trimIndent(),
                 listOf(roomTypeId, stayDate),
             ) { "Inventory of room type $roomTypeId on $stayDate is not open" }
 
@@ -104,8 +132,6 @@ class RowLock private constructor(
                     connection.rollback()
                 }
             }
-
-        private const val LOCK_NOT_AVAILABLE = "55P03"
 
         private fun acquire(
             dataSource: DataSource,

@@ -1,5 +1,6 @@
 package com.channelsync.reservation.presentation.reservation.response
 
+import com.channelsync.reservation.application.reservation.result.CreateReservationResult
 import com.channelsync.reservation.application.reservation.result.ReservationView
 import com.fasterxml.jackson.annotation.JsonInclude
 import java.time.LocalDate
@@ -14,7 +15,8 @@ data class CreateReservationResponse(
     val channelReservationId: String,
     val result: String,
     val reason: String? = null,
-    val status: String,
+    val failedStayDate: LocalDate? = null,
+    val status: String? = null,
     val roomTypeCode: String? = null,
     val checkIn: LocalDate? = null,
     val checkOut: LocalDate? = null,
@@ -23,6 +25,16 @@ data class CreateReservationResponse(
         fun confirmed(reservation: ReservationView) = of(reservation, "CONFIRMED", reason = null)
 
         fun alreadyCancelled(reservation: ReservationView) = of(reservation, "REJECTED", reason = "ALREADY_CANCELLED")
+
+        /** Refused on inventory: nothing is stored, so there is no status or room info. */
+        fun rejected(result: CreateReservationResult.Rejected): CreateReservationResponse =
+            CreateReservationResponse(
+                channelCode = result.key.channelCode,
+                channelReservationId = result.key.channelReservationId.value,
+                result = "REJECTED",
+                reason = result.reason.name,
+                failedStayDate = result.failedStayDate,
+            )
 
         private fun of(
             reservation: ReservationView,

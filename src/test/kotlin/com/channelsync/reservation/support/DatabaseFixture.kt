@@ -1,7 +1,9 @@
 package com.channelsync.reservation.support
 
 import org.springframework.jdbc.core.simple.JdbcClient
+import java.time.Instant
 import java.time.LocalDate
+import java.time.OffsetDateTime
 
 const val PROPERTY_CODE = "GN"
 
@@ -119,6 +121,26 @@ class DatabaseFixture(
             .update()
     }
 
+    /** Sets the number of rooms of an open date, e.g. to free rooms after a refusal. */
+    fun setTotal(
+        roomTypeCode: String,
+        stayDate: LocalDate,
+        total: Int,
+    ) {
+        val updated =
+            jdbcClient
+                .sql(
+                    """
+                    UPDATE room_inventory SET total = :total
+                     WHERE room_type_id = :roomTypeId AND stay_date = :stayDate
+                    """.trimIndent(),
+                ).param("total", total)
+                .param("roomTypeId", roomTypeId(roomTypeCode))
+                .param("stayDate", stayDate)
+                .update()
+        check(updated == 1) { "Inventory of $roomTypeCode on $stayDate is not open" }
+    }
+
     /** Returns the ledger row, or `null` when the date is not open. */
     fun inventory(
         roomTypeCode: String,
@@ -161,6 +183,23 @@ class DatabaseFixture(
                     payloadHash = rs.getString("payload_hash"),
                 )
             }.optional()
+            .orElse(null)
+
+    /** When the application received the request that stored the key, or `null` when there is no row. */
+    fun receivedAt(
+        channel: String,
+        channelReservationId: String,
+    ): Instant? =
+        jdbcClient
+            .sql(
+                """
+                SELECT received_at FROM reservation
+                 WHERE channel = :channel AND channel_reservation_id = :channelReservationId
+                """.trimIndent(),
+            ).param("channel", channel)
+            .param("channelReservationId", channelReservationId)
+            .query { rs, _ -> rs.getObject("received_at", OffsetDateTime::class.java).toInstant() }
+            .optional()
             .orElse(null)
 
     fun reservationCount(): Int =

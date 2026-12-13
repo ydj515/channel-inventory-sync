@@ -56,6 +56,21 @@ fun alreadyCancelledBody(
         *roomInfo(stored),
     )
 
+/** Create refused on inventory (`SOLD_OUT`, `INVENTORY_NOT_OPEN`): nothing is stored, so no status or room info. */
+fun rejectedBody(
+    channelCode: String,
+    channelReservationId: String,
+    reason: String,
+    failedStayDate: LocalDate,
+): JsonNode =
+    body(
+        "channelCode" to channelCode,
+        "channelReservationId" to channelReservationId,
+        "result" to "REJECTED",
+        "reason" to reason,
+        "failedStayDate" to failedStayDate.toString(),
+    )
+
 private fun roomInfo(request: CreateRequest?): Array<Pair<String, String>> =
     if (request == null) {
         emptyArray()

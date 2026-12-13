@@ -52,6 +52,10 @@ class ReservationController(
             is CreateReservationResult.PayloadMismatch -> {
                 throw PayloadMismatchException(result.reservation.key)
             }
+
+            is CreateReservationResult.Rejected -> {
+                CreateReservationResponse.rejected(result)
+            }
         }
     }
 

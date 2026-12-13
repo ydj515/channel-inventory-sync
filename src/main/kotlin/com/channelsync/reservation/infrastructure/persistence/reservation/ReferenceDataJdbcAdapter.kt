@@ -1,6 +1,7 @@
 package com.channelsync.reservation.infrastructure.persistence.reservation
 
 import com.channelsync.reservation.application.reservation.port.out.ReferenceDataPort
+import com.channelsync.reservation.domain.reservation.model.ChannelType
 import org.springframework.jdbc.core.simple.JdbcClient
 import org.springframework.stereotype.Repository
 
@@ -8,12 +9,13 @@ import org.springframework.stereotype.Repository
 class ReferenceDataJdbcAdapter(
     private val jdbcClient: JdbcClient,
 ) : ReferenceDataPort {
-    override fun channelExists(channelCode: String): Boolean =
+    override fun channelType(channelCode: String): ChannelType? =
         jdbcClient
-            .sql("SELECT EXISTS (SELECT 1 FROM channel WHERE code = :code)")
+            .sql("SELECT channel_type FROM channel WHERE code = :code")
             .param("code", channelCode)
-            .query(Boolean::class.java)
-            .single()
+            .query { rs, _ -> ChannelType.valueOf(rs.getString("channel_type")) }
+            .optional()
+            .orElse(null)
 
     override fun roomTypeId(roomTypeCode: String): Long? =
         jdbcClient
