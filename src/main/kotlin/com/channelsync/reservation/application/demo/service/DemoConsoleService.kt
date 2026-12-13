@@ -45,7 +45,7 @@ private const val CANCELLED_BEFORE_CREATE = "CANCELLED_BEFORE_CREATE"
 private const val NANOS_PER_MILLI = 1_000_000.0
 
 private const val RESTART_MESSAGE =
-    "쓰지 않은 날짜가 없습니다. 앱을 다시 시작하면 빈 DB에 14일치 재고가 새로 열립니다(mise run dev)."
+    "쓸 수 있는 날짜를 모두 사용했습니다. 앱을 다시 시작하면 빈 DB에 14일치 재고가 새로 열립니다(mise run dev)."
 
 /**
  * The scenario console of task 08: acts as the channels and sends real requests to the reservation API,
@@ -150,7 +150,7 @@ class DemoConsoleService(
     private fun cancelOverbooked(): ScenarioRun {
         val reservation =
             data.latestOverbookedReservation(DEMO_ROOM_TYPE)
-                ?: return skipped(DemoScenario.CANCEL_OVERBOOKED, "확정 상태의 초과 예약이 없습니다. 먼저 '통보형 초과'를 실행하세요.")
+                ?: return skipped(DemoScenario.CANCEL_OVERBOOKED, "취소할 초과 예약이 없습니다. 먼저 '통보형 초과'를 실행하세요.")
         return send(DemoScenario.CANCEL_OVERBOOKED, reservation.checkIn, concurrent = false) {
             val origin = System.nanoTime()
             listOf(sender.cancel(reservation.channelCode, reservation.channelReservationId, origin))

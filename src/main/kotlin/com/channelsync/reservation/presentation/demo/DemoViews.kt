@@ -24,13 +24,13 @@ enum class PathTone { OK, OVERSOLD, REFUSED, NEUTRAL }
 /** Words the console uses for each path, in the log and in the flow animation. */
 fun RequestPath.label(): String =
     when (this) {
-        RequestPath.DEDUCTED -> "확정, 1실 차감"
-        RequestPath.OVERSOLD -> "확정, 초과 감지"
-        RequestPath.REJECTED -> "거절, 롤백"
+        RequestPath.DEDUCTED -> "확정(1실 차감)"
+        RequestPath.OVERSOLD -> "확정(초과 감지)"
+        RequestPath.REJECTED -> "거절(롤백)"
         RequestPath.REPLAYED -> "저장된 응답 반환"
-        RequestPath.ALREADY_CANCELLED -> "거절, 이미 취소됨"
-        RequestPath.CANCEL_RECORDED -> "취소 선도착 기록"
-        RequestPath.RESTORED -> "취소, 1실 복구"
+        RequestPath.ALREADY_CANCELLED -> "거절(이미 취소됨)"
+        RequestPath.CANCEL_RECORDED -> "취소만 먼저 기록"
+        RequestPath.RESTORED -> "취소(1실 복구)"
         RequestPath.REFUSED -> "요청 오류"
     }
 

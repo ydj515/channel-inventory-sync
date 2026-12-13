@@ -25,31 +25,31 @@ private val CARDS: List<ScenarioCard> =
         ScenarioCard(
             DemoScenario.PRE_RESERVE_BURST.slug,
             "사전 확보형 폭주",
-            "잔여 2실에 예약 10건을 동시에 보냅니다. 2건만 확정되고 나머지는 매진으로 거절됩니다.",
+            "남은 방이 2개인 날짜에 예약 10건을 한꺼번에 보냅니다. 2건만 확정되고 나머지 8건은 매진으로 거절됩니다.",
             listOf("사전 확보형 오버부킹 0건"),
         ),
         ScenarioCard(
             DemoScenario.NOTIFY_OVERSELL.slug,
             "통보형 초과",
-            "잔여 2실에 통보 5건이 동시에 옵니다. 모두 확정되고, 넘친 3건이 알림으로 뜹니다.",
+            "남은 방이 2개인 날짜에 OTA 통보 5건이 한꺼번에 들어옵니다. 통보는 거절할 수 없어 모두 확정되고, 넘친 3건은 초과 알림으로 올라옵니다.",
             listOf("통보형 초과 감지와 알림", "재배정 후보 제안"),
         ),
         ScenarioCard(
             DemoScenario.MIXED_TYPES.slug,
             "유형 혼합",
-            "초과된 날짜에 사전 확보형 예약 1건을 보냅니다. 매진으로 거절됩니다.",
+            "이미 초과된 날짜에 사전 확보형 예약 1건을 보냅니다. 남은 방이 없어 매진으로 거절됩니다.",
             listOf("유형 혼합"),
         ),
         ScenarioCard(
             DemoScenario.CANCEL_OVERBOOKED.slug,
             "초과 예약 취소",
-            "가장 최근 초과 예약을 취소합니다. 알림은 남고 상태가 취소로 바뀝니다.",
+            "가장 최근에 생긴 초과 예약 1건을 취소합니다. 알림은 지워지지 않고 상태만 취소로 바뀝니다.",
             listOf("초과 상태의 취소"),
         ),
         ScenarioCard(
             DemoScenario.DUPLICATE_AND_EARLY_CANCEL.slug,
             "중복 재전송과 취소 선도착",
-            "같은 예약을 3번 보내고, 취소가 먼저 온 예약을 생성합니다. 차감은 한 번뿐입니다.",
+            "같은 예약을 3번 보내고, 취소가 먼저 도착한 예약을 뒤늦게 생성합니다. 재고는 한 번만 차감됩니다.",
             listOf("순차 재전송 멱등성", "취소 선도착"),
         ),
     )
