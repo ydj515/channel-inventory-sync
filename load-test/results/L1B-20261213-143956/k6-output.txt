@@ -1,0 +1,23 @@
+K6_REQUESTS=5000
+K6_CONFIRMED=100
+K6_SOLD_OUT=4900
+K6_OTHER_REJECTED=0
+K6_4XX=0
+K6_5XX=0
+K6_TRANSPORT_ERRORS=0
+K6_BODY_MISMATCHES=0
+K6_DROPPED_ITERATIONS=0
+K6_HTTP_REQ_DURATION_P95_MS=97.3
+K6_VUS_MAX_BUSY=5
+http_req_duration avg=10.4ms p(90)=24.5ms p(95)=97.3ms max=211.4ms
+PASS result_rejected_other count==0
+PASS result_rejected_sold_out count>0
+PASS result_rejected_sold_out count==4900
+PASS body_unreadable count==0
+PASS transport_errors count==0
+PASS http_reqs count==5000
+PASS status_5xx count==0
+PASS status_4xx count==0
+PASS body_mismatches count==0
+PASS result_confirmed count>0
+PASS result_confirmed count==100

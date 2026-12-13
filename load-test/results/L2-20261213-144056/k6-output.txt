@@ -1,0 +1,23 @@
+K6_REQUESTS=2000
+K6_CONFIRMED=1025
+K6_SOLD_OUT=975
+K6_OTHER_REJECTED=0
+K6_4XX=0
+K6_5XX=0
+K6_TRANSPORT_ERRORS=0
+K6_BODY_MISMATCHES=0
+K6_DROPPED_ITERATIONS=0
+K6_HTTP_REQ_DURATION_P95_MS=10.7
+K6_VUS_MAX_BUSY=2
+http_req_duration avg=5.3ms p(90)=9.8ms p(95)=10.7ms max=17.7ms
+PASS result_rejected_sold_out{channel_type:PRE_RESERVE} count>0
+PASS result_confirmed count>0
+PASS status_4xx count==0
+PASS result_rejected_other count==0
+PASS body_unreadable count==0
+PASS result_confirmed{channel_type:NOTIFY} count==1000
+PASS body_mismatches count==0
+PASS http_reqs count==2000
+PASS transport_errors count==0
+PASS status_5xx count==0
+PASS result_rejected_sold_out{channel_type:NOTIFY} count==0
