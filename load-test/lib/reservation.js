@@ -54,13 +54,13 @@ export function reserve(channel, key, checkIn, checkOut, tags) {
     { headers: { 'Content-Type': 'application/json' }, tags, timeout: '60s' },
   );
   COUNTERS.forEach((counter) => counter.add(0, tags));
-  const code = count(res, channel, key, checkIn, checkOut, tags);
+  const code = classify(res, channel, key, checkIn, checkOut, tags);
   console.log(`RESULT ${channel} ${key} ${(tags && tags.send) || '-'} ${code}`);
   return res;
 }
 
 /** Counts the result of [res] and returns its code from RESULT_CODES. */
-function count(res, channel, key, checkIn, checkOut, tags) {
+function classify(res, channel, key, checkIn, checkOut, tags) {
   if (res.status === 0) {
     transportErrors.add(1, tags);
     return 'TRANSPORT_ERROR';
