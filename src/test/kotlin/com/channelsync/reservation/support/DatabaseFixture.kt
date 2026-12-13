@@ -1,11 +1,15 @@
 package com.channelsync.reservation.support
 
 import org.springframework.jdbc.core.simple.JdbcClient
+import tools.jackson.databind.JsonNode
+import tools.jackson.databind.json.JsonMapper
 import java.time.Instant
 import java.time.LocalDate
 import java.time.OffsetDateTime
 
 const val PROPERTY_CODE = "GN"
+
+private val JSON: JsonMapper = JsonMapper.shared()
 
 // Room types of the one seeded property, lowest tier first.
 const val STANDARD_DOUBLE = "GN-STD-DBL"
@@ -48,6 +52,32 @@ data class StoredReservation(
 
 /** One stay date of a reservation and whether the inventory of that date was deducted. */
 data class StayDateRow(
+    val stayDate: LocalDate,
+    val deducted: Boolean,
+    val inventoryVersion: Long?,
+)
+
+/** Whether a reservation was marked as overbooked, and when the mark was written. Internal only (rule 11). */
+data class Detection(
+    val overbooked: Boolean,
+    val detectedAt: Instant?,
+)
+
+/** One `OVERBOOKING_DETECTED` row of the outbox, with the key of the reservation it points at. */
+data class AlertRow(
+    val channel: String,
+    val channelReservationId: String,
+    val targetChannel: String?,
+    val status: String,
+    val payload: JsonNode,
+)
+
+/** One stay date of any reservation of a room type, with what the date did to the ledger. */
+data class LedgerEntry(
+    val channel: String,
+    val channelReservationId: String,
+    val status: String,
+    val overbooked: Boolean,
     val stayDate: LocalDate,
     val deducted: Boolean,
     val inventoryVersion: Long?,
@@ -254,6 +284,100 @@ class DatabaseFixture(
                 )
             }.list()
 
+    /** Overbooking mark of the reservation stored under the key, or `null` when there is no row. */
+    fun detection(
+        channel: String,
+        channelReservationId: String,
+    ): Detection? =
+        jdbcClient
+            .sql(
+                """
+                SELECT overbooked, detected_at FROM reservation
+                 WHERE channel = :channel AND channel_reservation_id = :channelReservationId
+                """.trimIndent(),
+            ).param("channel", channel)
+            .param("channelReservationId", channelReservationId)
+            .query { rs, _ ->
+                Detection(
+                    overbooked = rs.getBoolean("overbooked"),
+                    detectedAt = rs.getObject("detected_at", OffsetDateTime::class.java)?.toInstant(),
+                )
+            }.optional()
+            .orElse(null)
+
+    /** `OVERBOOKING_DETECTED` rows of the outbox, in the order they were written. */
+    fun alerts(): List<AlertRow> =
+        jdbcClient
+            .sql(
+                """
+                SELECT r.channel, r.channel_reservation_id, o.target_channel, o.status, o.payload::text AS payload
+                  FROM outbox_delivery o
+                  JOIN reservation r ON r.id = o.reservation_id
+                 WHERE o.event_type = 'OVERBOOKING_DETECTED'
+                 ORDER BY o.id
+                """.trimIndent(),
+            ).query { rs, _ ->
+                AlertRow(
+                    channel = rs.getString("channel"),
+                    channelReservationId = rs.getString("channel_reservation_id"),
+                    targetChannel = rs.getString("target_channel"),
+                    status = rs.getString("status"),
+                    payload = JSON.readTree(rs.getString("payload")),
+                )
+            }.list()
+
+    /** Every stay date of every reservation of [roomTypeCode], by reservation key and date. */
+    fun ledgerEntries(roomTypeCode: String): List<LedgerEntry> =
+        jdbcClient
+            .sql(
+                """
+                SELECT r.channel, r.channel_reservation_id, r.status, r.overbooked,
+                       d.stay_date, d.deducted, d.inventory_version
+                  FROM reservation_stay_date d
+                  JOIN reservation r ON r.id = d.reservation_id
+                 WHERE r.room_type_id = :roomTypeId
+                 ORDER BY r.channel, r.channel_reservation_id, d.stay_date
+                """.trimIndent(),
+            ).param("roomTypeId", roomTypeId(roomTypeCode))
+            .query { rs, _ ->
+                LedgerEntry(
+                    channel = rs.getString("channel"),
+                    channelReservationId = rs.getString("channel_reservation_id"),
+                    status = rs.getString("status"),
+                    overbooked = rs.getBoolean("overbooked"),
+                    stayDate = rs.getObject("stay_date", LocalDate::class.java),
+                    deducted = rs.getBoolean("deducted"),
+                    inventoryVersion = rs.getObject("inventory_version", Long::class.javaObjectType),
+                )
+            }.list()
+
+    /**
+     * The database clock (`clock_timestamp()`), the one the application stamps detections with. Read it
+     * to compare a stamp with a moment of the test without depending on the JVM clock.
+     */
+    fun databaseNow(): Instant =
+        jdbcClient
+            .sql("SELECT clock_timestamp()")
+            .query { rs, _ -> rs.getObject(1, OffsetDateTime::class.java).toInstant() }
+            .single()
+
+    /** Adds another property, e.g. to check that a lookup stays within the property of a room type. */
+    fun addProperty(code: String) {
+        jdbcClient
+            .sql("INSERT INTO property (code, name) VALUES (:code, :code)")
+            .param("code", code)
+            .update()
+    }
+
+    /** Adds a room type to a property; a higher [grade] is a higher tier. */
+    fun addRoomType(
+        propertyCode: String,
+        code: String,
+        grade: Int,
+    ) {
+        insertRoomType(code = code, name = code, grade = grade, propertyCode = propertyCode)
+    }
+
     /** All outbox rows, snapshots and ops alerts alike. */
     fun outboxRowCount(): Int =
         jdbcClient
@@ -280,6 +404,7 @@ class DatabaseFixture(
         code: String,
         name: String,
         grade: Int,
+        propertyCode: String = PROPERTY_CODE,
     ) {
         jdbcClient
             .sql(
@@ -290,7 +415,7 @@ class DatabaseFixture(
             ).param("code", code)
             .param("name", name)
             .param("grade", grade)
-            .param("propertyCode", PROPERTY_CODE)
+            .param("propertyCode", propertyCode)
             .update()
     }
 

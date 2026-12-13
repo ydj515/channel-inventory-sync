@@ -16,6 +16,9 @@ import com.channelsync.reservation.domain.reservation.exception.RequestViolation
 import com.channelsync.reservation.domain.reservation.exception.UnknownChannelException
 import com.channelsync.reservation.domain.reservation.model.ChannelReservationId
 import com.channelsync.reservation.domain.reservation.model.ChannelType
+import com.channelsync.reservation.domain.reservation.model.DetectedDate
+import com.channelsync.reservation.domain.reservation.model.DetectionKind
+import com.channelsync.reservation.domain.reservation.model.InventoryChange
 import com.channelsync.reservation.domain.reservation.model.ReservationKey
 import com.channelsync.reservation.domain.reservation.model.ReservationStatus
 import com.channelsync.reservation.domain.reservation.model.RoomStay
@@ -118,15 +121,7 @@ class ReservationTransactions(
     private fun requireChannel(channelCode: String): ChannelType =
         referenceData.channelType(channelCode) ?: throw UnknownChannelException(channelCode)
 
-    /**
-     * Deducts one room per night in ascending date order (rule 3) and stops at the first night that has
-     * none. Only then is the ledger asked whether that night exists, so a confirmation costs no extra
-     * query (rule 4).
-     *
-     * Only a pre-reserve channel is refused. A notify channel has already sold the room, so a refusal
-     * would lose a sale it will not send again; until its handling exists (task 04) the request fails
-     * with a server error, which the channel retries.
-     */
+    /** The channel type is read here and nowhere else: only the deduction differs between the two. */
     private fun deduct(
         key: ReservationKey,
         channelType: ChannelType,
@@ -134,25 +129,65 @@ class ReservationTransactions(
         roomTypeId: Long,
         stayRange: StayRange,
     ) {
+        when (channelType) {
+            ChannelType.PRE_RESERVE -> deductOrRefuse(key, reservationId, roomTypeId, stayRange)
+            ChannelType.NOTIFY -> deductAndDetect(reservationId, roomTypeId, stayRange)
+        }
+    }
+
+    /**
+     * Deducts one room per night in ascending date order (rule 3) and stops at the first night that has
+     * none. Only then is the ledger asked whether that night exists, so a confirmation costs no extra
+     * query (rule 4).
+     */
+    private fun deductOrRefuse(
+        key: ReservationKey,
+        reservationId: Long,
+        roomTypeId: Long,
+        stayRange: StayRange,
+    ) {
         val changes =
             stayRange.dates().map { stayDate ->
                 inventory.deductIfAvailable(roomTypeId, stayDate)
-                    ?: refuse(key, channelType, roomTypeId, stayDate)
+                    ?: throw InventoryRejectedException(key, rejection(roomTypeId, stayDate), stayDate)
             }
         reservations.recordDeductions(reservationId, changes)
         outbox.recordSnapshots(roomTypeId, changes)
     }
 
-    private fun refuse(
-        key: ReservationKey,
-        channelType: ChannelType,
+    /**
+     * A notify channel has already sold the room, so every night is taken in ascending date order
+     * (rule 3) without a condition. A night whose update returned a negative remainder is oversold; a
+     * night without a ledger row is skipped and recorded as not deducted. Either one is detected, and
+     * the reservation gets one alert that lists every detected night (rule 4). Snapshots carry the
+     * remainder clamped at zero.
+     */
+    private fun deductAndDetect(
+        reservationId: Long,
         roomTypeId: Long,
-        stayDate: LocalDate,
-    ): Nothing {
-        check(channelType == ChannelType.PRE_RESERVE) {
-            "Notify channel ${key.channelCode} has no room on $stayDate; notify handling is not implemented yet"
+        stayRange: StayRange,
+    ) {
+        val changes = mutableListOf<InventoryChange>()
+        val detected = mutableListOf<DetectedDate>()
+        stayRange.dates().forEach { stayDate ->
+            val change = inventory.deduct(roomTypeId, stayDate)
+            if (change == null) {
+                detected += DetectedDate.notOpen(stayDate)
+            } else {
+                changes += change
+                DetectedDate.oversold(change)?.let { detected += it }
+            }
         }
-        throw InventoryRejectedException(key, rejection(roomTypeId, stayDate), stayDate)
+        reservations.recordDeductions(reservationId, changes)
+        reservations.recordNotDeducted(
+            reservationId,
+            detected.filter { it.kind == DetectionKind.INVENTORY_NOT_OPEN }.map { it.stayDate },
+        )
+        outbox.recordSnapshots(roomTypeId, changes)
+        if (detected.isNotEmpty()) {
+            reservations.markOverbooked(reservationId)
+            outbox.recordOverbookingAlert(reservationId, detected)
+        }
     }
 
     private fun rejection(

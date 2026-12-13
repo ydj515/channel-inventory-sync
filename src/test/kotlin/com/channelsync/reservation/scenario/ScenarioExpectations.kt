@@ -1,12 +1,19 @@
 package com.channelsync.reservation.scenario
 
+import com.channelsync.reservation.support.AlertRow
 import com.channelsync.reservation.support.ApiResponse
 import com.channelsync.reservation.support.CreateRequest
+import com.channelsync.reservation.support.Detection
 import com.channelsync.reservation.support.SnapshotRow
 import tools.jackson.databind.JsonNode
 import tools.jackson.databind.json.JsonMapper
+import tools.jackson.databind.node.ObjectNode
 import java.time.LocalDate
+import java.time.OffsetDateTime
 import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 private val JSON: JsonMapper = JsonMapper.shared()
 
@@ -120,6 +127,63 @@ fun assertSameSnapshots(
 ) {
     val order = compareBy<SnapshotRow>({ it.stayDate }, { it.roomTypeCode }, { it.version }, { it.targetChannel })
     assertEquals(expected.sortedWith(order), actual.sortedWith(order))
+}
+
+/** One date of an ops alert: `OVERSOLD` with the rooms sold past the total, or `INVENTORY_NOT_OPEN`. */
+data class DetectedDate(
+    val stayDate: LocalDate,
+    val kind: String,
+    val oversoldBy: Int? = null,
+)
+
+fun oversold(
+    stayDate: LocalDate,
+    by: Int,
+): DetectedDate = DetectedDate(stayDate, "OVERSOLD", by)
+
+fun notOpen(stayDate: LocalDate): DetectedDate = DetectedDate(stayDate, "INVENTORY_NOT_OPEN")
+
+/**
+ * Asserts one `OVERBOOKING_DETECTED` row as docs/api-contract.md defines what is written at detection.
+ *
+ * The whole payload is compared, so a field without a value must be left out: `oversoldBy` on a date
+ * that is not open, and `candidates`, which the publisher fills when it publishes (task 05). The
+ * `detectedAt` of the payload must be the detection time stamped on the reservation.
+ */
+fun assertAlert(
+    channelCode: String,
+    request: CreateRequest,
+    dates: List<DetectedDate>,
+    detection: Detection?,
+    alert: AlertRow,
+) {
+    assertEquals(channelCode to request.channelReservationId, alert.channel to alert.channelReservationId)
+    assertNull(alert.targetChannel, "an ops alert has no target channel")
+    assertEquals("PENDING", alert.status)
+    val payload = alert.payload.deepCopy() as ObjectNode
+    val detectedAt = assertNotNull(payload.remove("detectedAt"), "alert without detectedAt: ${alert.payload}")
+    val expected =
+        JSON.valueToTree<JsonNode>(
+            linkedMapOf(
+                "channelCode" to channelCode,
+                "channelReservationId" to request.channelReservationId,
+                "roomTypeCode" to request.roomTypeCode,
+                "checkIn" to request.checkIn.toString(),
+                "checkOut" to request.checkOut.toString(),
+                "dates" to
+                    dates.map { date ->
+                        listOfNotNull(
+                            "stayDate" to date.stayDate.toString(),
+                            "kind" to date.kind,
+                            date.oversoldBy?.let { "oversoldBy" to it },
+                        ).toMap(linkedMapOf())
+                    },
+            ),
+        )
+    assertEquals(expected, payload)
+    val marked = assertNotNull(detection, "the alerted reservation has no row")
+    assertTrue(marked.overbooked, "the alerted reservation must be marked as overbooked")
+    assertEquals(marked.detectedAt, OffsetDateTime.parse(detectedAt.stringValue()).toInstant())
 }
 
 /** Days from [checkIn] up to, but not including, [checkOut]. */

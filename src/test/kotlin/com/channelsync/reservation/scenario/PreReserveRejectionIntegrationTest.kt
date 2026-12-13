@@ -6,7 +6,6 @@ import com.channelsync.reservation.support.DIRECT
 import com.channelsync.reservation.support.DatabaseFixture
 import com.channelsync.reservation.support.IntegrationTest
 import com.channelsync.reservation.support.InventoryRow
-import com.channelsync.reservation.support.OTA_A
 import com.channelsync.reservation.support.ReservationApi
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
@@ -15,9 +14,6 @@ import org.springframework.beans.factory.annotation.Value
 import java.time.LocalDate
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
-import kotlin.test.assertTrue
-
-private val SERVER_ERRORS = 500..599
 
 private val FIRST_NIGHT: LocalDate = LocalDate.of(2027, 3, 1)
 private val SECOND_NIGHT: LocalDate = FIRST_NIGHT.plusDays(1)
@@ -128,28 +124,6 @@ class PreReserveRejectionIntegrationTest(
         assertEquals(InventoryRow(TOTAL, SOLD_BEFORE, 0), fixture.inventory(DELUXE_DOUBLE, THIRD_NIGHT))
         assertNothingStored(closedSecond.channelReservationId)
         assertNothingStored(closedFirst.channelReservationId)
-    }
-
-    /**
-     * Not a scenario of docs/scenarios.md. A notify channel has already sold the room, so it must never
-     * get the 200 refusal of a pre-reserve channel: it would not send the sale again. Until notify
-     * handling exists (task 04, "유형 혼합" and "미개방 날짜 (통보형)" replace this expectation), the
-     * request fails with a server error that the channel retries, and nothing is stored.
-     */
-    @Test
-    fun `refuses on inventory only for pre-reserve channels`() {
-        fixture.openInventory(DELUXE_DOUBLE, FIRST_NIGHT, total = TOTAL, sold = TOTAL)
-        val request = CreateRequest("OTA-0001", DELUXE_DOUBLE, FIRST_NIGHT, SECOND_NIGHT)
-
-        val notified = api.create(OTA_A, request)
-        val asked = api.create(DIRECT, request)
-
-        assertTrue(notified.status in SERVER_ERRORS, "a notify channel must not be refused, got $notified")
-        assertNull(fixture.reservation(OTA_A, request.channelReservationId))
-        assertOk(rejectedBody(DIRECT, request.channelReservationId, "SOLD_OUT", FIRST_NIGHT), asked)
-        assertEquals(InventoryRow(TOTAL, TOTAL, 0), fixture.inventory(DELUXE_DOUBLE, FIRST_NIGHT))
-        assertEquals(0, fixture.reservationCount())
-        assertEquals(0, fixture.outboxRowCount())
     }
 
     private fun assertNothingStored(channelReservationId: String) {
