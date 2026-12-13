@@ -26,8 +26,8 @@ import java.util.concurrent.atomic.AtomicReference
  * It can also fail a transaction right after it wrote its outbox snapshots or its overbooking alert, to
  * check that the outbox rolls back with the reservation (rule 3: one transaction).
  *
- * Every inventory update records its night and database transaction, armed or not, so a test can check
- * the order in which each transaction locked the nights (rule 3).
+ * Every inventory update and every outbox write records its database transaction, armed or not, so a
+ * test can check the order in which each transaction locked the nights and wrote the outbox (rule 3).
  *
  * Disarmed it does nothing. Tests that arm it must call [disarm] when they end, as the application
  * context and with it this instance are shared by all integration tests.
@@ -38,6 +38,7 @@ class DeadlockInjector(
     private val failuresLeft = AtomicInteger()
     private val passesLeft = AtomicInteger()
     private val calls = CopyOnWriteArrayList<InventoryCall>()
+    private val writes = CopyOnWriteArrayList<LedgerWrite>()
     private val firstFailure = AtomicReference<Instant?>()
 
     @Volatile
@@ -48,6 +49,10 @@ class DeadlockInjector(
     /** Inventory updates that reached the ledger, failed or not, since the last [arm], in call order. */
     val inventoryCalls: List<InventoryCall>
         get() = calls.toList()
+
+    /** Inventory updates and outbox writes since the last [arm], in call order. */
+    val ledgerWrites: List<LedgerWrite>
+        get() = writes.toList()
 
     /** Wall-clock time of the first injected failure since the last [arm], or `null` when none. */
     val firstFailureAt: Instant?
@@ -64,6 +69,7 @@ class DeadlockInjector(
     ) {
         require(SQL_STATE.matches(sqlState)) { "Not a SQLState: $sqlState" }
         calls.clear()
+        writes.clear()
         firstFailure.set(null)
         injectedState = sqlState
         passesLeft.set(passes)
@@ -89,14 +95,21 @@ class DeadlockInjector(
     fun disarm() = arm(0)
 
     internal fun beforeInventoryUpdate(stayDate: LocalDate) {
-        val transactionId = jdbcClient.sql("SELECT txid_current()").query(Long::class.java).single()
+        val transactionId = currentTransactionId()
         calls += InventoryCall(stayDate, transactionId)
+        writes += LedgerWrite(transactionId, LedgerTable.INVENTORY)
         if (passesLeft.getAndUpdate { if (it > 0) it - 1 else 0 } > 0) return
         if (failuresLeft.getAndUpdate { if (it > 0) it - 1 else 0 } > 0) {
             firstFailure.compareAndSet(null, Instant.now())
             raise(injectedState)
         }
     }
+
+    internal fun beforeOutboxWrite() {
+        writes += LedgerWrite(currentTransactionId(), LedgerTable.OUTBOX)
+    }
+
+    private fun currentTransactionId(): Long = jdbcClient.sql("SELECT txid_current()").query(Long::class.java).single()
 
     internal fun afterSnapshotsWritten() {
         afterSnapshots.getAndSet(null)?.let { raise(it) }
@@ -115,6 +128,14 @@ class DeadlockInjector(
 data class InventoryCall(
     val stayDate: LocalDate,
     val transactionId: Long,
+)
+
+/** Which table a transaction wrote, in [DeadlockInjector.ledgerWrites]. */
+enum class LedgerTable { INVENTORY, OUTBOX }
+
+data class LedgerWrite(
+    val transactionId: Long,
+    val table: LedgerTable,
 )
 
 const val DEADLOCK_DETECTED = "40P01"
@@ -184,6 +205,7 @@ private class InjectingOutboxPort(
         roomTypeId: Long,
         changes: List<InventoryChange>,
     ) {
+        injector.getObject().beforeOutboxWrite()
         delegate.recordSnapshots(roomTypeId, changes)
         injector.getObject().afterSnapshotsWritten()
     }
@@ -192,6 +214,7 @@ private class InjectingOutboxPort(
         reservationId: Long,
         dates: List<DetectedDate>,
     ) {
+        injector.getObject().beforeOutboxWrite()
         delegate.recordOverbookingAlert(reservationId, dates)
         injector.getObject().afterAlertWritten()
     }

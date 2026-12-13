@@ -11,6 +11,8 @@ import com.channelsync.reservation.support.DeadlockInjector
 import com.channelsync.reservation.support.IntegrationTest
 import com.channelsync.reservation.support.InventoryCall
 import com.channelsync.reservation.support.LedgerEntry
+import com.channelsync.reservation.support.LedgerTable
+import com.channelsync.reservation.support.LedgerWrite
 import com.channelsync.reservation.support.LockWaitProbe
 import com.channelsync.reservation.support.OTA_A
 import com.channelsync.reservation.support.OTA_B
@@ -66,7 +68,8 @@ private data class Sent(
  *
  * A run without a deadlock does not prove the order, though: requests that lock in opposite orders
  * only deadlock when they happen to interleave. So the test also records every inventory update with
- * its database transaction and checks that each transaction updated its nights in ascending order.
+ * its database transaction and checks that each transaction updated its nights in ascending order, and
+ * wrote the outbox only after its last inventory update.
  *
  * The ledger is replayed from what the requests left behind: every deduction is a stay date row with
  * the version its update returned, and every other version of a night is a restore by a cancel. Walking
@@ -145,8 +148,10 @@ class OverlappingStayContentionIntegrationTest(
         waits.forEach {
             assertTrue(it.runs("update room_inventory"), "a request should wait in an inventory update: $it")
         }
-        assertEquals(0, deadlockRetry.retries - retriesBefore, "deadlocks retried")
+        // The order is checked first: a reversed order fails here whether or not it happened to deadlock.
         assertAscendingLockOrder(injector.inventoryCalls)
+        assertOutboxAfterInventory(injector.ledgerWrites)
+        assertEquals(0, deadlockRetry.retries - retriesBefore, "deadlocks retried")
         val confirmedNow = sent.zip(responses).filter { (it, response) -> assertAnswer(it, response) }.map { it.first }
 
         val stored = confirmedBefore + confirmedNow
@@ -165,6 +170,23 @@ class OverlappingStayContentionIntegrationTest(
         assertEquals(creates.size + confirmedBefore.size, byTransaction.size, "transactions that updated the ledger")
         byTransaction.forEach { (transactionId, nights) ->
             assertEquals(nights.sorted().distinct(), nights, "nights of transaction $transactionId in update order")
+        }
+    }
+
+    /**
+     * A transaction locks every night before it writes the outbox (rule 3). A snapshot written inside
+     * the deduction loop leaves the same rows behind, so only the order of the writes tells it apart.
+     */
+    private fun assertOutboxAfterInventory(writes: List<LedgerWrite>) {
+        writes.groupBy({ it.transactionId }, { it.table }).forEach { (transactionId, tables) ->
+            val firstOutbox = tables.indexOf(LedgerTable.OUTBOX)
+            if (firstOutbox >= 0) {
+                assertEquals(
+                    emptyList(),
+                    tables.drop(firstOutbox).filter { it == LedgerTable.INVENTORY },
+                    "inventory updated after the outbox in transaction $transactionId: $tables",
+                )
+            }
         }
     }
 

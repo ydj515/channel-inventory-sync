@@ -20,6 +20,7 @@ import org.springframework.beans.factory.annotation.Value
 import java.time.LocalDate
 import javax.sql.DataSource
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 private val NIGHT: LocalDate = LocalDate.of(2027, 2, 1)
@@ -148,6 +149,43 @@ class PreReserveConcurrencyIntegrationTest(
         val create: ApiResponse,
         val cancel: ApiResponse,
     )
+
+    /**
+     * The atomicity of a stay when the night that runs out is taken while the request waits for it.
+     * Another transaction holds the last room of the second night without committing; the request
+     * deducts the first night, waits in its update of the second, and finds no room once that
+     * transaction commits. The refusal must name the second night, the night whose update came back
+     * empty, and undo the first night along with the key row.
+     */
+    @Test
+    fun `연박 원자성 (둘째 날 차감을 기다린 뒤 거절)`() {
+        val secondNight = NIGHT.plusDays(1)
+        fixture.openInventory(DELUXE_DOUBLE, secondNight, total = 1)
+        val request = CreateRequest("D-STAY", DELUXE_DOUBLE, NIGHT, secondNight.plusDays(1))
+
+        val (holderPid, waits, response) =
+            RowLock.deductingInventory(dataSource, fixture.roomTypeId(DELUXE_DOUBLE), secondNight).use { holder ->
+                runner.start(listOf { api.create(DIRECT, request) }).use { create ->
+                    val waits =
+                        holder.releaseIfFails {
+                            lockWaitProbe.awaitWaitingBackends(expected = 1)
+                            lockWaitProbe.lockWaits()
+                        }
+                    holder.commit()
+                    Triple(holder.pid, waits, create.await().single().getOrThrow())
+                }
+            }
+
+        val wait = waits.single()
+        assertTrue(holderPid in wait.blockedBy, "the request should wait for the holder: $wait")
+        assertTrue(wait.runs("update room_inventory"), "the request should wait in an inventory update: $wait")
+        assertOk(rejectedBody(DIRECT, request.channelReservationId, "SOLD_OUT", secondNight), response)
+        assertEquals(InventoryRow(ROOMS, 0, 0), fixture.inventory(DELUXE_DOUBLE, NIGHT))
+        assertEquals(InventoryRow(total = 1, sold = 1, version = 1), fixture.inventory(DELUXE_DOUBLE, secondNight))
+        assertNull(fixture.reservation(DIRECT, request.channelReservationId), "a refusal must not store the key")
+        assertEquals(emptyList(), fixture.stayDates(DIRECT, request.channelReservationId))
+        assertEquals(0, fixture.outboxRowCount())
+    }
 
     private fun createThenCancelWhileLastRoomIsTaken(raced: CreateRequest): Race =
         RowLock.deductingInventory(dataSource, fixture.roomTypeId(DELUXE_DOUBLE), NIGHT).use { holder ->
