@@ -94,6 +94,24 @@ data class SnapshotRow(
 )
 
 /**
+ * One outbox row as the publisher left it. The snapshot fields are `null` for an ops alert, and
+ * [targetChannel] too.
+ */
+data class DeliveryRow(
+    val id: Long,
+    val eventType: String,
+    val targetChannel: String?,
+    val roomTypeCode: String?,
+    val stayDate: LocalDate?,
+    val available: Int?,
+    val version: Long?,
+    val status: String,
+    val attemptCount: Int,
+    val nextRetryAt: Instant?,
+    val deliveredAt: Instant?,
+)
+
+/**
  * Seeds the reference data every scenario starts from and opens inventory per test.
  *
  * Inventory rows are not part of the seed: a date without a row is "not open", which is itself a case
@@ -377,6 +395,61 @@ class DatabaseFixture(
     ) {
         insertRoomType(code = code, name = code, grade = grade, propertyCode = propertyCode)
     }
+
+    /** Every outbox row with its delivery state, in id order. */
+    fun deliveries(): List<DeliveryRow> =
+        jdbcClient
+            .sql(
+                """
+                SELECT o.id, o.event_type, o.target_channel, rt.code AS room_type_code, o.stay_date, o.available,
+                       o.version, o.status, o.attempt_count, o.next_retry_at, o.delivered_at
+                  FROM outbox_delivery o
+                  LEFT JOIN room_type rt ON rt.id = o.room_type_id
+                 ORDER BY o.id
+                """.trimIndent(),
+            ).query { rs, _ ->
+                DeliveryRow(
+                    id = rs.getLong("id"),
+                    eventType = rs.getString("event_type"),
+                    targetChannel = rs.getString("target_channel"),
+                    roomTypeCode = rs.getString("room_type_code"),
+                    stayDate = rs.getObject("stay_date", LocalDate::class.java),
+                    available = rs.getObject("available", Integer::class.java)?.toInt(),
+                    version = rs.getObject("version", java.lang.Long::class.java)?.toLong(),
+                    status = rs.getString("status"),
+                    attemptCount = rs.getInt("attempt_count"),
+                    nextRetryAt = rs.getObject("next_retry_at", OffsetDateTime::class.java)?.toInstant(),
+                    deliveredAt = rs.getObject("delivered_at", OffsetDateTime::class.java)?.toInstant(),
+                )
+            }.list()
+
+    /**
+     * Writes a snapshot delivery row for one channel by hand, without an inventory change behind it,
+     * e.g. to queue versions in an order the application never writes them in.
+     *
+     * @return the id of the row
+     */
+    fun insertSnapshotDelivery(
+        targetChannel: String,
+        roomTypeCode: String,
+        stayDate: LocalDate,
+        available: Int,
+        version: Long,
+    ): Long =
+        jdbcClient
+            .sql(
+                """
+                INSERT INTO outbox_delivery (event_type, target_channel, room_type_id, stay_date, available, version)
+                VALUES ('INVENTORY_SNAPSHOT', :targetChannel, :roomTypeId, :stayDate, :available, :version)
+                RETURNING id
+                """.trimIndent(),
+            ).param("targetChannel", targetChannel)
+            .param("roomTypeId", roomTypeId(roomTypeCode))
+            .param("stayDate", stayDate)
+            .param("available", available)
+            .param("version", version)
+            .query(Long::class.java)
+            .single()
 
     /** All outbox rows, snapshots and ops alerts alike. */
     fun outboxRowCount(): Int =

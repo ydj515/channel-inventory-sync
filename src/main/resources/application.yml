@@ -13,6 +13,20 @@ reservation:
   max-nights: ${RESERVATION_MAX_NIGHTS:30}
   deadlock-retry:
     max-attempts: ${RESERVATION_DEADLOCK_RETRY_MAX_ATTEMPTS:3}
+  outbox:
+    publisher:
+      # Polling scheduler. Tests turn it off and poll by hand.
+      enabled: ${RESERVATION_OUTBOX_PUBLISHER_ENABLED:true}
+      # Pause between two polls. The blocking delay of 07 L2 is measured against this value.
+      poll-interval: ${RESERVATION_OUTBOX_PUBLISHER_POLL_INTERVAL:1s}
+      # Rows read per query; one poll reads batches until no row is due.
+      batch-size: ${RESERVATION_OUTBOX_PUBLISHER_BATCH_SIZE:100}
+      # Wait before the first retry of a failed row, doubled per failure up to max-retry-backoff.
+      retry-backoff: ${RESERVATION_OUTBOX_PUBLISHER_RETRY_BACKOFF:1s}
+      max-retry-backoff: ${RESERVATION_OUTBOX_PUBLISHER_MAX_RETRY_BACKOFF:1m}
+      # Failures after which a row is retried only every exhausted-retry-interval (rule 9).
+      max-attempts: ${RESERVATION_OUTBOX_PUBLISHER_MAX_ATTEMPTS:10}
+      exhausted-retry-interval: ${RESERVATION_OUTBOX_PUBLISHER_EXHAUSTED_RETRY_INTERVAL:10m}
 
 server:
   port: ${SERVER_PORT:8080}

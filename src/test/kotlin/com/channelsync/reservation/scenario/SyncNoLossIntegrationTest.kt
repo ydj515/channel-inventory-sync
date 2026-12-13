@@ -1,0 +1,272 @@
+package com.channelsync.reservation.scenario
+
+import com.channelsync.reservation.application.outbox.service.OutboxPublisher
+import com.channelsync.reservation.domain.outbox.model.InventorySnapshot
+import com.channelsync.reservation.support.CreateRequest
+import com.channelsync.reservation.support.DELUXE_DOUBLE
+import com.channelsync.reservation.support.DIRECT
+import com.channelsync.reservation.support.DatabaseFixture
+import com.channelsync.reservation.support.DeliveryRow
+import com.channelsync.reservation.support.FakeChannelReceiver
+import com.channelsync.reservation.support.IntegrationTest
+import com.channelsync.reservation.support.OTA_A
+import com.channelsync.reservation.support.ReservationApi
+import org.junit.jupiter.api.BeforeEach
+import org.junit.jupiter.api.Test
+import org.springframework.beans.factory.annotation.Autowired
+import org.springframework.beans.factory.annotation.Value
+import org.springframework.core.env.Environment
+import java.time.Duration
+import java.time.Instant
+import java.time.LocalDate
+import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+private val NIGHT: LocalDate = LocalDate.of(2027, 9, 1)
+private val SECOND_NIGHT: LocalDate = NIGHT.plusDays(1)
+
+private const val TOTAL = 5
+
+// Far enough after a failure for every retry backoff to have passed, short of the exhausted interval.
+private val NEXT_DAY: Duration = Duration.ofDays(1)
+
+private const val DELIVERED = "DELIVERED"
+private const val FAILED = "FAILED"
+private const val PENDING = "PENDING"
+private const val SUPERSEDED = "SUPERSEDED"
+
+/**
+ * "동기화 무유실" cases (1) to (5): the publisher delivers every snapshot, retries what failed, and
+ * ends an old snapshot only with a higher version of the same channel, room type and night (rule 9).
+ *
+ * The polling scheduler is off in tests; each test calls [OutboxPublisher.publishDue] itself and passes
+ * the time of the poll, so that a failed row becomes due without the test sleeping.
+ */
+@IntegrationTest
+class SyncNoLossIntegrationTest(
+    @Autowired private val fixture: DatabaseFixture,
+    @Autowired private val publisher: OutboxPublisher,
+    @Autowired private val channels: FakeChannelReceiver,
+    @Autowired private val environment: Environment,
+    @Value("\${local.server.port}") port: Int,
+) {
+    private val api = ReservationApi(port)
+
+    @BeforeEach
+    fun resetDatabase() {
+        fixture.reset()
+        channels.reset()
+    }
+
+    /**
+     * Two nights give eight rows, one per channel and night. The first five calls fail: those rows are
+     * kept as `FAILED` with a later retry time and skipped by a poll at the same time, and the rest are
+     * delivered with their delivery time. A later poll delivers the five.
+     */
+    @Test
+    fun `동기화 무유실 (1) 발행 어댑터가 처음 N회 예외`() {
+        openNights(NIGHT, SECOND_NIGHT)
+        confirm(CreateRequest("D-0001", DELUXE_DOUBLE, NIGHT, SECOND_NIGHT.plusDays(1)))
+        val failures = 5
+        channels.failNext(failures)
+        val pollAt = fixture.databaseNow()
+
+        val before = fixture.databaseNow()
+        publisher.publishDue(pollAt)
+        val after = fixture.databaseNow()
+
+        val firstPoll = fixture.deliveries()
+        assertEquals(2 * fixture.channelCodes().size, firstPoll.size)
+        firstPoll.take(failures).forEach { row ->
+            assertEquals(FAILED, row.status, "$row")
+            assertEquals(1, row.attemptCount, "$row")
+            assertTrue(row.nextRetryAt?.isAfter(pollAt) == true, "a failed row is retried later: $row")
+            assertNull(row.deliveredAt, "$row")
+        }
+        firstPoll.drop(failures).forEach { assertDeliveredBetween(before, after, it) }
+
+        publisher.publishDue(pollAt)
+        assertEquals(firstPoll.size, channels.sendCalls.size, "a failed row is skipped until its retry time")
+
+        publisher.publishDue(pollAt.plus(NEXT_DAY))
+
+        fixture.deliveries().forEach { assertEquals(DELIVERED, it.status, "$it") }
+        fixture.channelCodes().forEach { channel ->
+            listOf(NIGHT, SECOND_NIGHT).forEach { night ->
+                assertEquals(snapshot(channel, night, available = TOTAL - 1, version = 1), held(channel, night))
+            }
+        }
+    }
+
+    /**
+     * Rows written while no publisher runs are all delivered by the first poll once it starts. There
+     * are more of them than one batch, so the poll has to read on past the first batch.
+     */
+    @Test
+    fun `동기화 무유실 (2) 발행기를 멈춘 상태에서 커밋 후 기동`() {
+        val batchSize = environment.getRequiredProperty("reservation.outbox.publisher.batch-size", Int::class.java)
+        val channelCount = fixture.channelCodes().size
+        val nights = List(batchSize / channelCount + 2) { NIGHT.plusDays(it.toLong()) }
+        openNights(*nights.toTypedArray())
+        nights.forEachIndexed { index, night ->
+            confirm(CreateRequest("D-${"$index".padStart(4, '0')}", DELUXE_DOUBLE, night, night.plusDays(1)))
+        }
+        val written = fixture.deliveries()
+        assertTrue(written.size > batchSize, "more rows than one batch: ${written.size}")
+        written.forEach { assertEquals(PENDING, it.status, "nothing is published while the publisher is stopped") }
+
+        val before = fixture.databaseNow()
+        publisher.publishDue(before)
+        val after = fixture.databaseNow()
+
+        fixture.deliveries().forEach { assertDeliveredBetween(before, after, it) }
+        fixture.channelCodes().forEach { channel ->
+            nights.forEach { night ->
+                assertEquals(snapshot(channel, night, available = TOTAL - 1, version = 1), held(channel, night))
+            }
+        }
+    }
+
+    /**
+     * Version 2 of one channel's night is queued ahead of version 1, as a replay or a second publisher
+     * could leave them. Version 2 is delivered; version 1 is ended as superseded by version, not by its
+     * place in the queue, and the channel keeps version 2.
+     */
+    @Test
+    fun `동기화 무유실 (3) 같은 키의 이벤트를 역순으로 전달`() {
+        openNights(NIGHT)
+        val newer = fixture.insertSnapshotDelivery(OTA_A, DELUXE_DOUBLE, NIGHT, available = 3, version = 2)
+        val older = fixture.insertSnapshotDelivery(OTA_A, DELUXE_DOUBLE, NIGHT, available = 4, version = 1)
+        assertTrue(newer < older, "the newer version must come first in id order")
+
+        publisher.publishDue(fixture.databaseNow())
+
+        val rows = fixture.deliveries().associateBy { it.id }
+        assertEquals(DELIVERED, rows.getValue(newer).status)
+        assertEquals(SUPERSEDED, rows.getValue(older).status)
+        assertEquals(snapshot(OTA_A, NIGHT, available = 3, version = 2), held(OTA_A, NIGHT))
+    }
+
+    /**
+     * Two changes are queued before the first poll, so version 1 of every channel is superseded by
+     * version 2 and never sent. One channel then fails past the retry limit: its version 2 stays
+     * `FAILED` and is retried only after the long interval, but it is not given up. Once the channel is
+     * back, that retry delivers the latest remainder without any further change of the inventory.
+     */
+    @Test
+    fun `동기화 무유실 (4) 최신 버전이 FAILED가 된 뒤 어댑터 복구`() {
+        val maxAttempts = environment.getRequiredProperty("reservation.outbox.publisher.max-attempts", Int::class.java)
+        val exhausted =
+            environment.getRequiredProperty(
+                "reservation.outbox.publisher.exhausted-retry-interval",
+                Duration::class.java,
+            )
+        openNights(NIGHT)
+        confirm(CreateRequest("D-0001", DELUXE_DOUBLE, NIGHT, SECOND_NIGHT))
+        confirm(CreateRequest("D-0002", DELUXE_DOUBLE, NIGHT, SECOND_NIGHT))
+        channels.failChannel(OTA_A)
+
+        var pollAt = fixture.databaseNow()
+        repeat(maxAttempts + 1) { attempt ->
+            pollAt = pollAt.plus(if (attempt == 0) Duration.ZERO else NEXT_DAY)
+            publisher.publishDue(pollAt)
+        }
+
+        val latest = latestOf(OTA_A)
+        assertEquals(FAILED, latest.status, "a row past the retry limit is not given up: $latest")
+        assertEquals(maxAttempts + 1, latest.attemptCount, "$latest")
+        val retryAt = assertNotNull(latest.nextRetryAt)
+        assertTrue(!retryAt.isBefore(pollAt.plus(exhausted)), "retried only after $exhausted: $latest")
+        fixture.deliveries().filter { it.version == 1L }.forEach {
+            assertEquals(SUPERSEDED, it.status, "version 2 was queued before the first poll: $it")
+        }
+        assertTrue(channels.sendCalls.none { it.version == 1L }, "a superseded row is not sent")
+        assertNull(held(OTA_A, NIGHT))
+
+        channels.recover(OTA_A)
+        publisher.publishDue(retryAt.minusSeconds(1))
+        assertEquals(FAILED, latestOf(OTA_A).status, "not retried before its retry time")
+
+        publisher.publishDue(retryAt)
+
+        assertEquals(DELIVERED, latestOf(OTA_A).status)
+        assertEquals(snapshot(OTA_A, NIGHT, available = TOTAL - 2, version = 2), held(OTA_A, NIGHT))
+    }
+
+    /**
+     * One channel fails while the others take the snapshot. The others are sent once and never again;
+     * only the failed channel is retried. Neither the others' delivery of the same version nor a higher
+     * version queued for another channel ends the failed row: the key of SUPERSEDED includes the
+     * channel. The higher version is written by hand, since the application writes every channel's row
+     * of a change together.
+     */
+    @Test
+    fun `동기화 무유실 (5) 두 채널 중 한 채널 어댑터만 실패`() {
+        openNights(NIGHT)
+        confirm(CreateRequest("D-0001", DELUXE_DOUBLE, NIGHT, SECOND_NIGHT))
+        channels.failChannel(OTA_A)
+        val pollAt = fixture.databaseNow()
+
+        publisher.publishDue(pollAt)
+
+        fixture.deliveries().forEach {
+            assertEquals(if (it.targetChannel == OTA_A) FAILED else DELIVERED, it.status, "$it")
+        }
+        val otherChannelNewer =
+            fixture.insertSnapshotDelivery(DIRECT, DELUXE_DOUBLE, NIGHT, available = TOTAL - 1, version = 2)
+
+        publisher.publishDue(pollAt.plus(NEXT_DAY))
+
+        val failed = latestOf(OTA_A)
+        assertEquals(FAILED, failed.status, "another channel's version does not end it: $failed")
+        assertEquals(2, failed.attemptCount, "$failed")
+        assertEquals(DELIVERED, fixture.deliveries().single { it.id == otherChannelNewer }.status)
+
+        channels.recover(OTA_A)
+        publisher.publishDue(pollAt.plus(NEXT_DAY).plus(NEXT_DAY))
+
+        assertEquals(DELIVERED, latestOf(OTA_A).status)
+        assertEquals(snapshot(OTA_A, NIGHT, available = TOTAL - 1, version = 1), held(OTA_A, NIGHT))
+        val sentPerChannel = channels.sendCalls.groupingBy { it.channelCode to it.version }.eachCount()
+        fixture.channelCodes().filter { it != OTA_A }.forEach { channel ->
+            assertEquals(1, sentPerChannel[channel to 1L], "$channel took version 1 and is not sent it again")
+        }
+        assertEquals(3, sentPerChannel[OTA_A to 1L], "the failed channel is retried until it takes it")
+    }
+
+    private fun openNights(vararg nights: LocalDate) {
+        nights.forEach { fixture.openInventory(DELUXE_DOUBLE, it, total = TOTAL) }
+    }
+
+    private fun confirm(request: CreateRequest) {
+        assertOk(confirmedBody(DIRECT, request), api.create(DIRECT, request))
+    }
+
+    private fun latestOf(channel: String): DeliveryRow =
+        fixture.deliveries().filter { it.targetChannel == channel }.maxBy { it.version ?: 0L }
+
+    private fun held(
+        channel: String,
+        night: LocalDate,
+    ): InventorySnapshot? = channels.holds(channel, DELUXE_DOUBLE, night)
+
+    private fun snapshot(
+        channel: String,
+        night: LocalDate,
+        available: Int,
+        version: Long,
+    ) = InventorySnapshot(channel, DELUXE_DOUBLE, night, available, version)
+
+    /** Delivered with its delivery time, stamped while the poll ran: the per-channel time of rule 9. */
+    private fun assertDeliveredBetween(
+        before: Instant,
+        after: Instant,
+        row: DeliveryRow,
+    ) {
+        assertEquals(DELIVERED, row.status, "$row")
+        val deliveredAt = assertNotNull(row.deliveredAt, "$row")
+        assertTrue(!deliveredAt.isBefore(before) && !deliveredAt.isAfter(after), "delivered during the poll: $row")
+    }
+}

@@ -1,5 +1,6 @@
 package com.channelsync.reservation.support
 
+import com.channelsync.reservation.domain.outbox.model.InventorySnapshot
 import java.sql.Connection
 import java.sql.SQLException
 import java.time.LocalDate
@@ -104,6 +105,27 @@ class RowLock private constructor(
                 """.trimIndent(),
                 listOf(roomTypeId, stayDate),
             ) { "Inventory of room type $roomTypeId on $stayDate is not open" }
+
+        /**
+         * Writes a snapshot delivery row in a new transaction and keeps it uncommitted until [commit].
+         *
+         * Stands for a transaction that took its outbox id early and commits late: other transactions
+         * can take higher ids and commit first, and the row is invisible to the publisher until then.
+         */
+        fun insertingSnapshotDelivery(
+            dataSource: DataSource,
+            roomTypeId: Long,
+            snapshot: InventorySnapshot,
+        ): RowLock =
+            acquire(
+                dataSource,
+                """
+                INSERT INTO outbox_delivery (event_type, target_channel, room_type_id, stay_date, available, version)
+                VALUES ('INVENTORY_SNAPSHOT', ?, ?, ?, ?, ?)
+                RETURNING id
+                """.trimIndent(),
+                with(snapshot) { listOf(channelCode, roomTypeId, stayDate, available, version) },
+            ) { "Could not write a delivery of $snapshot" }
 
         /**
          * Locks the reservation row of the key in a new transaction. Only a row lock: the row is not
