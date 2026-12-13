@@ -49,14 +49,14 @@ RFC 9457 Problem Details 형식에 `code` 필드를 더합니다.
 
 | `code` | 상태 | 조건 |
 | --- | --- | --- |
-| `VALIDATION_FAILED` | 400 | 필수 필드 누락, 형식 오류, `channelReservationId`가 100자를 넘거나 허용하지 않는 문자를 포함 |
+| `VALIDATION_FAILED` | 400 | 필수 필드 누락, 형식 오류, `channelReservationId`가 100자를 넘거나 허용하지 않는 문자를 포함, 경로에 `;`(경로 파라미터)가 있음(채널 코드 세그먼트 포함) |
 | `INVALID_STAY_RANGE` | 400 | `checkIn >= checkOut` (0박 이하) |
 | `STAY_TOO_LONG` | 400 | 숙박일 수가 `reservation.max-nights`(기본 30)를 넘음 |
 | `UNKNOWN_ROOM_TYPE` | 400 | 등록되지 않은 `roomTypeCode` |
 | `UNKNOWN_CHANNEL` | 404 | 등록되지 않은 `channelCode` |
 | `PAYLOAD_MISMATCH` | 409 | 확정된 키에 `roomTypeCode`, `checkIn`, `checkOut` 중 하나가 다른 생성 요청 |
 
-입력 검증은 진입 패턴보다 먼저 수행하므로 400과 404는 키 행을 만들지 않습니다.
+입력 검증은 진입 패턴보다 먼저 수행하므로 400과 404는 키 행을 만들지 않습니다. 조건이 여럿 어긋나면 본문 형식, 경로의 `;`, 필드 누락, 예약번호, 기간(`INVALID_STAY_RANGE`, `STAY_TOO_LONG`), 채널(404), 객실 타입 순으로 처음 걸린 하나만 돌려줍니다. 취소는 경로의 `;`, 예약번호, 채널 순입니다.
 
 ## 예약 생성
 
@@ -177,16 +177,23 @@ POST /api/v1/channels/{channelCode}/reservations/{channelReservationId}/cancel
 
 ### 채널 재고 스냅샷 (`ChannelInventoryPort`)
 
-재고 행이 바뀔 때마다 대상 채널마다 하나씩 기록합니다.
+재고 행이 바뀔 때마다 등록된 모든 채널(요청을 보낸 채널 포함)마다 하나씩 기록합니다.
 
 | 필드 | 값 |
 | --- | --- |
 | `channelCode` | 대상 채널 |
 | `roomTypeCode`, `stayDate` | 재고 단위 |
-| `available` | `UPDATE ... RETURNING`의 `GREATEST(total - sold, 0)` |
+| `available` | `UPDATE ... RETURNING`이 돌려준 `total - sold`를 0 아래로 내려가지 않게 자른 값 |
 | `version` | 같은 `RETURNING`의 재고 행 버전 |
 
-수신 측은 자기가 가진 버전보다 낮은 스냅샷을 무시합니다.
+같은 버전의 중복 수신이 있을 수 있으며, 수신 측은 자기가 가진 버전 이하의 스냅샷을 무시합니다.
+
+### 전달 보장과 재시도
+
+- 최소 1회 전달입니다. 어댑터가 성공을 돌려준 뒤에만 성공으로 기록하므로, 호출과 기록 사이에 멈추면 같은 행을 다시 보냅니다.
+- 같은 (대상 채널, 객실 타입, 숙박일)에 더 높은 버전의 스냅샷이 있으면 낡은 행은 `SUPERSEDED`로 끝내고 보내지 않습니다.
+- 실패한 행은 첫 재시도까지 1초를 기다리고 실패마다 두 배로 늘려 최대 1분까지 기다립니다. 10회 실패한 뒤에는 10분 간격으로 계속 재시도하고, 10회째 실패에서 ERROR 로그를 남깁니다. 알림 행도 같은 정책을 따릅니다.
+- 기본값은 `application.yml`의 `reservation.outbox.publisher.*`에서 바꿀 수 있습니다(폴링 주기 1초, 배치 100행). 결정 근거는 [ADR 0006](adr/0006-outbox-publisher.md)에 있습니다.
 
 ### 오버부킹 알림 (`OpsAlertPort`)
 
@@ -196,9 +203,9 @@ Outbox 이벤트 유형은 `OVERBOOKING_DETECTED`이고, 통보형 예약 1건�
 | --- | --- | --- |
 | `channelCode`, `channelReservationId` | 감지된 예약 | 기록 시 |
 | `roomTypeCode`, `checkIn`, `checkOut` | 예약 객실과 기간 | 기록 시 |
-| `dates[]` | 감지된 날짜별 `stayDate`, `kind`(`OVERSOLD` 또는 `INVENTORY_NOT_OPEN`), `oversoldBy`(`OVERSOLD`일 때 `sold - total`) | 기록 시 |
+| `dates[]` | 감지된 날짜별 `stayDate`, `kind`(`OVERSOLD` 또는 `INVENTORY_NOT_OPEN`), `oversoldBy`(`OVERSOLD` 항목에만 있음, `sold - total`). 숙박일 오름차순 | 기록 시 |
 | `detectedAt` | 감지 시각 (지표용) | 기록 시 |
-| `candidates[]` | 재배정 후보의 `roomTypeCode`, `grade`, `minAvailable`(전 숙박일 중 최소 잔여). 등급 순. 없으면 빈 배열이고 화면에 "후보 없음"으로 표시 | 발행 시 조회 (구현 규칙 9) |
+| `candidates[]` | 재배정 후보의 `roomTypeCode`, `grade`, `minAvailable`(전 숙박일 중 최소 잔여). 등급 오름차순, 같은 등급은 객실 타입 코드 순. 없으면 빈 배열이고 화면에 "후보 없음"으로 표시 | 발행 시 조회 (구현 규칙 9) |
 
 후보는 같은 지점의 상위 등급 중 전 숙박일에 잔여가 있는 타입만 고르며, 재고를 점유하지 않습니다.
 
@@ -268,7 +275,7 @@ Outbox 이벤트 유형은 `OVERBOOKING_DETECTED`이고, 통보형 예약 1건�
 
 ### 운영 화면의 알림
 
-`GET /ops`는 위 두 API와 같은 조회 서비스로 그리는 읽기 전용 화면입니다. 알림 목록은 최신 감지 순 50건이고, 취소된 초과 예약도 상태를 취소로 표시해 남깁니다. 재배정 후보는 발행된 알림의 `candidates[]`가 아니라 화면을 조회한 시점의 재고로 다시 계산합니다. 후보는 재고를 점유하지 않는 제안이므로 운영자가 판단하는 시점의 값을 보여 줍니다(구현 규칙 9).
+`GET /ops`(`GET /`도 같은 화면)는 위 두 API와 같은 조회 서비스로 그리는 읽기 전용 화면입니다. 5초마다 알림 목록만 `GET /ops/alerts` 조각으로 다시 그립니다. 알림 목록은 최신 감지 순 50건이고, 취소된 초과 예약도 상태를 취소로 표시해 남깁니다. 재배정 후보는 발행된 알림의 `candidates[]`가 아니라 화면을 조회한 시점의 재고로 다시 계산합니다. 후보는 재고를 점유하지 않는 제안이므로 운영자가 판단하는 시점의 값을 보여 줍니다(구현 규칙 9).
 
 ## 시나리오별 기대 응답
 
@@ -277,10 +284,11 @@ Outbox 이벤트 유형은 `OVERBOOKING_DETECTED`이고, 통보형 예약 1건�
 | 시나리오 | 기대 응답 |
 | --- | --- |
 | 사전 확보형 오버부킹 0건 | 200 `CONFIRMED` 10건, 200 `REJECTED`/`SOLD_OUT` 90건, 그 외 0건 |
-| 통보형 초과 감지와 알림 | 200 `CONFIRMED` 5건. `OVERBOOKING_DETECTED` 3건, 각 이벤트에 예약·채널·`dates[]` 포함. 스냅샷 `available` 0 |
+| 통보형 초과 감지와 알림 | 200 `CONFIRMED` 5건. `OVERBOOKING_DETECTED` 3건, 각 이벤트에 예약·채널·`dates[]` 포함. 초과가 생긴 버전부터의 스냅샷 `available` 0 |
 | 재배정 후보 제안 | 후보 조회 결과가 등급 순이거나 빈 목록 |
 | 알림의 재배정 후보 | 발행된 알림의 `candidates`가 발행 시점 재고 기준 등급 순이거나 빈 배열 |
 | 유형 혼합 | 200 `REJECTED`/`SOLD_OUT` |
+| 겹치는 연박 경합 | 취소 200 `status: CANCELLED`, 통보형 생성 200 `CONFIRMED`, 사전 확보형 생성 200 `CONFIRMED` 또는 `REJECTED`/`SOLD_OUT`. 5xx 0건 |
 | 거절 시 롤백 | 200 `REJECTED`/`SOLD_OUT`, 키 행·재고 변화·Outbox 없음 |
 | 동시 중복 멱등성 | 200 `CONFIRMED` 5건, 본문 모두 같음 |
 | 생성·취소 동시 도착 | 생성은 `CONFIRMED` 또는 `ALREADY_CANCELLED`, 취소는 `status: CANCELLED`. 최종 상태 취소, 재고 원래 값 |

@@ -9,8 +9,10 @@
 | `README.md` | 개요, 증명 범위, 핵심 검증 시나리오, 실행 방법 |
 | `docs/design.md` | 문제 정의, 도메인 가정, 범위 판단, 한계 |
 | `docs/implementation-rules.md` | 불변 규칙 11개와 금지 사항 |
+| `docs/adr/` | 규칙별 결정 근거(맥락, 검토한 대안, 지키는 장치) |
 | `docs/scenarios.md` | 전체 검증 시나리오 |
 | `docs/api-contract.md` | API와 내부 이벤트 계약 |
+| `docs/load-test.md` | 부하 테스트 실측과 재측정 방법 |
 | `tasks/README.md` | 작업 순서, 진행 절차, 의도된 실패 커밋 규칙 |
 | `AI_USAGE.md`, `docs/ai-usage/` | AI 활용 기록과 작업 기록 양식 |
 
@@ -40,10 +42,12 @@
 - `src/main/kotlin/com/channelsync/reservation/`: 애플리케이션 코드
 - `src/test/kotlin/com/channelsync/reservation/`: 테스트. 통합 테스트는 Testcontainers PostgreSQL을 씁니다.
 - `config/detekt/`: 정적 분석 설정
+- `compose.yaml`, `Dockerfile`, `demo/`: PostgreSQL과 앱 실행, 운영 화면 시연 스크립트
+- `load-test/`: k6 시나리오, 실행 스크립트(`run.sh`), 대조 쿼리(`verify/`), 원자료(`results/`)
 - `tasks/`: 작업 단위 정의
 - `.claude/agents/`: 구현 후 작업마다 호출하는 리뷰어. `concurrency-reviewer`는 구현 규칙 준수, `spec-reviewer`는 API 계약과 시나리오 assertion을 봅니다.
 - `.claude/skills/`: `task-cycle`은 작업 하나를 `tasks/README.md`의 진행 절차대로 진행하는 진입점입니다. 위임과 worktree는 작업마다 스스로 판단하고, 작성자가 주체인 단계 앞에서 멈춥니다.
-- `.githooks/`: git 훅. `post-commit`은 `Resolves-Expected-Failure:` 트레일러가 붙은 커밋에서 Codex 리뷰를 백그라운드로 시작합니다. 결과를 읽어 반영하고 재리뷰하는 일은 AI가 이어서 합니다(`tasks/README.md` 4단계의 Codex 반영 루프).
+- `.githooks/`: git 훅. `post-commit`은 `Resolves-Expected-Failure:` 트레일러가 붙은 커밋에서 Codex 리뷰를 백그라운드로 시작합니다. 결과를 읽어 반영하고 재리뷰하는 일은 AI가 이어서 합니다(`tasks/README.md` 4단계의 Codex 반영 루프). 훅은 `node`와 설치된 Codex 플러그인이 있어야 리뷰를 시작하고, 없으면 건너뜁니다.
 - `.github/workflows/ci.yml`: main과 PR에서 `mise run ci`를 실행합니다.
 
 ## 명령

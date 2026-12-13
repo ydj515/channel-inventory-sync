@@ -45,7 +45,7 @@
 
 ## 실행 방법
 
-### 앱과 운영 화면 (Docker만 필요)
+### 앱과 운영 화면 (Docker와 bash, curl 필요)
 
 ```bash
 docker compose up -d --wait
@@ -55,14 +55,14 @@ docker compose up -d --wait
 demo/notify-overbooking.sh
 ```
 
-- 첫 명령은 PostgreSQL과 앱을 띄웁니다. 앱 이미지는 `Dockerfile`이 컨테이너 안에서 빌드하므로 JDK가 없어도 됩니다. 앱은 DB가 healthy가 된 뒤 시작하고, `--wait`는 앱의 healthcheck(지표 조회 API가 200)까지 기다립니다.
+- 첫 명령은 PostgreSQL과 앱을 띄웁니다. 앱 이미지는 `Dockerfile`이 컨테이너 안에서 빌드하므로 JDK가 없어도 됩니다. 앱은 DB가 healthy가 된 뒤 시작하고, `--wait`는 앱의 healthcheck(지표 조회 API가 200)까지 기다립니다. 이미지 이름이 고정이라, 코드를 바꾼 뒤에는 `docker compose up -d --build --wait`로 다시 빌드합니다.
 - 두 번째 명령은 "통보형 초과 감지와 알림" 상황을 만듭니다. compose DB를 시연 시작 상태로 초기화하고(예약, 재고, Outbox 행을 모두 지움), 잔여 2실인 내일 날짜에 통보형 통보 5건을 동시에 보냅니다.
 - 그 뒤 http://localhost:8080/ops 에서 알림 3건, 재고 격자, 감지·차단 지연을 봅니다. 알림 목록은 5초마다 새로 고칩니다.
 - `docker compose down`으로 내립니다. 데이터는 볼륨에 남습니다.
 
 ### 테스트 (mise와 Docker 필요)
 
-- [mise](https://mise.jdx.dev/): JDK(Temurin 21)를 `mise.toml`과 `mise.lock`에 고정된 버전으로 설치합니다. Gradle은 wrapper를 씁니다.
+- [mise](https://mise.jdx.dev/) 2026.9.18 이상: JDK(Temurin 21.0.13.1)와 부하 테스트용 k6 2.4.0을 `mise.toml`과 `mise.lock`에 고정된 버전으로 설치합니다. Gradle은 wrapper를 씁니다.
 - Docker: 통합 테스트와 로컬 실행이 Testcontainers로 PostgreSQL을 띄웁니다.
 
 ### 명령
@@ -83,8 +83,10 @@ mise run dev
 | --- | --- |
 | `mise run verify` | 전체 품질 게이트. ktlint, detekt, 통합 테스트, Konsist, Kover(라인 80%, 분기 70%). CI도 같은 명령을 실행합니다. |
 | `mise run test` | 테스트만 실행 |
-| `mise run dev` | 일회용 PostgreSQL 컨테이너와 함께 앱을 `localhost:8080`에서 실행. 종료하면 데이터가 사라집니다. |
+| `mise run lint`, `mise run format` | ktlint와 detekt 검사, ktlint 자동 정렬 |
+| `mise run dev` | 일회용 PostgreSQL 컨테이너와 함께 앱을 `localhost:8080`에서 실행. 시드 데이터가 없고 종료하면 데이터가 사라집니다. 화면 시연은 위의 docker compose 경로를 씁니다. |
 | `mise run db:up`, `mise run db:down` | `compose.yaml`의 PostgreSQL만 띄움. 내릴 때는 앱 서비스도 함께 내림. 데이터는 볼륨에 남습니다. |
+| `mise run load:app`, `mise run load <L1\|L1B\|L2\|L3>` | 부하 테스트. 절차와 주의 사항은 [부하 테스트 실측](docs/load-test.md#다시-측정하기)에 있습니다. |
 
 mise 없이 실행하려면 JDK 21을 설치한 뒤 `./gradlew check`로 같은 검사를 돌릴 수 있습니다.
 
@@ -108,7 +110,7 @@ mise 없이 실행하려면 JDK 21을 설치한 뒤 `./gradlew check`로 같은 
 | 프레임워크 | Spring Boot 4.1. 쓰기 경로는 `JdbcClient` | Spring Boot 3.5는 무료 지원이 끝나 4.1을 골랐습니다. 쓰기 경로는 JPA와 같은 트랜잭션에 섞으면 1차 캐시와 DB 상태가 어긋나므로 `JdbcClient`로 통일했습니다. ([구현 규칙](docs/implementation-rules.md) 8) |
 | 저장소 | PostgreSQL 17 (READ COMMITTED), Flyway | 조건부 UPDATE가 잠금 대기 뒤 최신 커밋 행으로 조건을 다시 평가하고 gap lock이 없습니다. ([도메인 가정](docs/design.md#도메인-가정)) Flyway는 스키마를 마이그레이션 파일로 고정하는 데 씁니다. |
 | 운영 화면 | Thymeleaf, htmx, Pico.css (같은 앱에서 서버 렌더링) | 화면 하나를 위해 별도 프론트엔드 앱을 두면 서비스, 빌드, 프록시 설정이 늘어납니다. ([범위 판단](docs/design.md#범위-판단)) |
-| 테스트 | JUnit 5, Testcontainers, k6 (부하) | 락과 롤백 동작은 실제 PostgreSQL에서 돌려야 확인됩니다. 통합 테스트는 수십~수백 건 규모라 지속 부하는 k6로 따로 잽니다. ([범위 판단](docs/design.md#범위-판단)) |
+| 테스트 | JUnit 6 (Jupiter), Testcontainers, k6 (부하) | 락과 롤백 동작은 실제 PostgreSQL에서 돌려야 확인됩니다. 통합 테스트는 수십~수백 건 규모라 지속 부하는 k6로 따로 잽니다. ([범위 판단](docs/design.md#범위-판단)) |
 | 품질 게이트 | ktlint, detekt, Konsist, Kover, GitHub Actions | `mise run verify` 하나로 로컬과 CI가 같은 검사를 돌립니다. ([의사결정 기록](docs/ai-usage/design-conversation-log.md#4-구현-준비)) |
 
 ## 문서
@@ -117,6 +119,7 @@ mise 없이 실행하려면 JDK 21을 설치한 뒤 `./gradlew check`로 같은 
 | --- | --- |
 | [문제 정의와 설계](docs/design.md) | 운영 시나리오, 근본 원인, 운영 지표, 도메인 가정, 범위 판단, 한계와 확장 경로 |
 | [구현 규칙](docs/implementation-rules.md) | 진입 패턴, 락 순서, 거절 롤백 등 불변 규칙 11개와 금지 사항 |
+| [결정 기록 (ADR)](docs/adr/README.md) | 규칙별 맥락, 검토한 대안, 지키는 테스트와 측정, 전환 조건 |
 | [검증 시나리오](docs/scenarios.md) | 통합 테스트 하나에 대응하는 전체 시나리오 |
 | [API 계약](docs/api-contract.md) | 상태 코드, 응답 본문, 오류 코드, 내부 이벤트 |
 | [부하 테스트 실측](docs/load-test.md) | L1~L3 부하에서의 정합성 판정, 차단 지연과 응답 시간, 측정 환경과 한계 |
