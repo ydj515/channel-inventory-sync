@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # Runs one load test scenario of tasks/07-load-test.md and keeps its raw output.
 #
-#   load-test/run.sh <L1|L2|L3>      (mise run load <L1|L2|L3>)
+#   load-test/run.sh <L1|L1B|L2|L3>      (mise run load <L1|L1B|L2|L3>)
+#
+# L1B is the supplementary run of tasks/07-load-test.md: the L1 script and checks with all 5,000
+# requests sent within 2 seconds, so that requests really contend for the inventory rows.
 #
 # Needs the PostgreSQL of `mise run db:up` and the app of `mise run load:app` running. Steps:
 #   1. reset the inventory and reservations (load-test/reset.sql) and keep the start counts
@@ -14,7 +17,7 @@
 # script exits non-zero when a k6 threshold or a verify check fails.
 set -euo pipefail
 
-SCENARIO="${1:?usage: load-test/run.sh <L1|L2|L3>}"
+SCENARIO="${1:?usage: load-test/run.sh <L1|L1B|L2|L3>}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 LOAD="$ROOT/load-test"
 BASE_URL="${BASE_URL:-http://localhost:8080}"
@@ -24,12 +27,15 @@ APP_LOG="${APP_LOG:-$ROOT/build/load-test/app.log}"
 # Fixed in tasks/07-load-test.md before measuring; see the L2 row of the criteria table.
 BLOCK_P95_LIMIT_MS="${BLOCK_P95_LIMIT_MS:-5000}"
 
+K6_ENV=()
 case "$SCENARIO" in
   L1 | L3) DATES=2 TOTAL=100 ;;
+  L1B) DATES=2 TOTAL=100 K6_ENV=(-e REQUESTS=5000 -e DURATION_SECONDS=2) ;;
   L2) DATES=1 TOTAL=50 ;;
   *) echo "unknown scenario: $SCENARIO" >&2; exit 2 ;;
 esac
-lower="$(echo "$SCENARIO" | tr '[:upper:]' '[:lower:]')"
+# L1B runs the script and the verify query of L1.
+lower="$(echo "${SCENARIO%B}" | tr '[:upper:]' '[:lower:]')"
 
 RESULT_DIR="${RESULT_ROOT:-$LOAD/results}/$SCENARIO-$(date '+%Y%m%d-%H%M%S')"
 mkdir -p "$RESULT_DIR"
@@ -69,7 +75,7 @@ log_offset=0
 echo "== k6 $SCENARIO"
 set +e
 k6 run --quiet -e BASE_URL="$BASE_URL" -e FIRST_DATE="$FIRST_DATE" -e RESULT_DIR="$RESULT_DIR" \
-  "$LOAD/$lower.js" 2>&1 | tee "$RESULT_DIR/k6-output.txt"
+  ${K6_ENV[@]+"${K6_ENV[@]}"} "$LOAD/$lower.js" 2>&1 | tee "$RESULT_DIR/k6-output.txt"
 k6_status=${PIPESTATUS[0]}
 set -e
 echo "k6_exit=$k6_status" >> "$RESULT_DIR/env.txt"

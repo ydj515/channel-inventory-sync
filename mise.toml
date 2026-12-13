@@ -91,9 +91,9 @@ run = "./gradlew bootRun"
 [tasks.load]
 description = "Run one load test scenario and check the database"
 usage = '''
-about "mise run load <L1|L2|L3>: Resets the inventory and reservations of the compose PostgreSQL, runs the k6 script of the scenario against the app of mise run load:app, waits for the publisher to drain the outbox, and runs the verify queries. Raw output goes to load-test/results/."
+about "mise run load <L1|L1B|L2|L3>: Resets the inventory and reservations of the compose PostgreSQL, runs the k6 script of the scenario against the app of mise run load:app, waits for the publisher to drain the outbox, and runs the verify queries. Raw output goes to load-test/results/."
 arg "<scenario>" help="Scenario of tasks/07-load-test.md" {
-  choices "L1" "L2" "L3"
+  choices "L1" "L1B" "L2" "L3"
 }
 '''
 depends = ["guard:local"]

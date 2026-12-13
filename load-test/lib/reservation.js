@@ -126,6 +126,8 @@ export function summary(data, extraCounts) {
   const lines = [
     ...Object.entries(counts).map(([k, v]) => `${k}=${v}`),
     `K6_HTTP_REQ_DURATION_P95_MS=${duration['p(95)'].toFixed(1)}`,
+    // Recorded only: the most VUs busy at once, a sign of how many requests overlapped.
+    `K6_VUS_MAX_BUSY=${data.metrics.vus ? data.metrics.vus.values.max : 0}`,
   ];
   const thresholds = Object.entries(data.metrics)
     .filter(([, m]) => m.thresholds)
