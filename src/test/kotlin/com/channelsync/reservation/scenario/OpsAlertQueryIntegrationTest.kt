@@ -24,13 +24,16 @@ import com.channelsync.reservation.support.OTA_B
 import com.channelsync.reservation.support.PARTNER
 import com.channelsync.reservation.support.PRESIDENTIAL_SUITE
 import com.channelsync.reservation.support.ReservationApi
+import com.channelsync.reservation.support.STANDARD_DOUBLE
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.beans.factory.annotation.Value
 import java.time.Instant
 import java.time.LocalDate
+import java.time.ZoneId
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
 private val NIGHT: LocalDate = LocalDate.of(2027, 12, 1)
 private val CHECK_OUT: LocalDate = NIGHT.plusDays(1)
@@ -172,6 +175,35 @@ class OpsAlertQueryIntegrationTest(
             alert.dates,
         )
         assertEquals(emptyList(), alert.candidates)
+    }
+
+    /**
+     * The page and the alert fragment that htmx reloads render the 3 alerts from the query service. What
+     * an operator reads on them is checked by hand (task 06); this only guards the templates.
+     */
+    @Test
+    fun `화면에서 알림 3건 확인 (화면과 5초 갱신 조각이 알림 3건을 그림)`() {
+        sendNotices()
+        publisher.publishDue(fixture.databaseNow())
+
+        listOf("ops", "ops/alerts").forEach { path ->
+            val response = api.get(path)
+            assertEquals(200, response.status, path)
+            val html = response.body.get("rawBody").stringValue()
+            assertTrue("오버부킹 알림 <small>(3건)</small>" in html, "$path: $html")
+            listOf("N-0005", "N-0004", "N-0003").forEach { assertTrue(it in html, "$path lacks $it") }
+            assertTrue("hx-trigger=\"every 5s\"" in html, "$path: the alert list must reload itself")
+        }
+        // The grid starts today of the property; an oversold date there shows how far it is over.
+        val today = LocalDate.now(ZoneId.of("Asia/Seoul"))
+        fixture.openInventory(STANDARD_DOUBLE, today.plusDays(1), total = 1, sold = 3)
+        val page =
+            api
+                .get("ops")
+                .body
+                .get("rawBody")
+                .stringValue()
+        assertTrue("+2 초과" in page, "the grid shows the date 2 rooms over: $page")
     }
 
     private fun sendNotices() {

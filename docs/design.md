@@ -72,6 +72,22 @@ README의 개요를 자세히 풀어 쓴 문서입니다. 구현 규칙은 [impl
 | 결제 | 채널이 처리하고, 이 서비스는 재고 처리 결과만 반환 | 이 프로젝트의 검증 대상과 무관한 변수를 제거 |
 | 저장소·격리 수준 | PostgreSQL 단일 인스턴스, READ COMMITTED | 조건부 UPDATE가 잠금 대기 후 최신 커밋 행으로 조건을 다시 평가하고 gap lock이 없음. REPEATABLE READ는 동시 갱신 시 직렬화 오류(40001)가 나서 재시도가 필요하므로 쓰지 않음 |
 
+## 데이터 모델
+
+스키마는 [V1 마이그레이션](../src/main/resources/db/migration/V1__create_reservation_inventory_outbox.sql) 하나입니다. 정합성은 애플리케이션 검사가 아니라 아래 키와 제약이 지킵니다.
+
+| 테이블 | 한 행의 의미 | 키와 유니크 제약 | 정합성을 지키는 제약 |
+| --- | --- | --- | --- |
+| `property` | 지점 | `code` 유니크 | |
+| `room_type` | 지점의 객실 타입 | `code` 유니크 | `grade > 0`. 재배정 후보는 같은 지점의 더 높은 등급 |
+| `channel` | 판매 채널 | `code` 기본 키 | `channel_type`은 `PRE_RESERVE` 또는 `NOTIFY` |
+| `room_inventory` | 객실 타입 x 숙박일의 원장 | (`room_type_id`, `stay_date`) 기본 키 | `total >= 0`, `sold >= 0`. `sold > total`은 통보형의 조건 없는 차감만 만듦. `version`은 차감과 복구마다 1씩 오름 |
+| `reservation` | 채널의 예약 키 하나 | (`channel`, `channel_reservation_id`) 유니크. 진입 패턴의 충돌 대상(구현 규칙 1) | 상태는 `CONFIRMED`, `CANCELLED`, `CANCELLED_BEFORE_CREATE`. 선도착 취소 행만 객실 정보와 해시를 비울 수 있음. `check_in < check_out`. `overbooked`는 `detected_at`이 있을 때만 참 |
+| `reservation_stay_date` | 예약의 숙박일 하나 | (`reservation_id`, `stay_date`) 기본 키 | 차감한 날짜만 `inventory_version`(차감이 돌려준 원장 버전)을 가짐. 취소 복구는 이 행의 날짜만 되돌림 |
+| `outbox_delivery` | 대상 채널 하나의 스냅샷 전달, 또는 운영 알림 하나 | `id` 순서로 발행. 스냅샷은 (`target_channel`, `room_type_id`, `stay_date`, `version`) 부분 유니크 | 스냅샷은 채널, 객실 타입, 날짜, `available >= 0`, 버전이 모두 있어야 함. 알림은 예약과 페이로드가 있어야 함. `FAILED`는 다음 재시도 시각이 있어야 하고, `DELIVERED`일 때만 `delivered_at`이 있음 |
+
+미발행 행(`PENDING`, `FAILED`)은 부분 인덱스로 `id` 순서로 읽습니다(구현 규칙 9). 운영 지표는 이 테이블들에서 계산합니다. 감지 지연은 `reservation.received_at`부터 `detected_at`까지, 차단 지연은 `detected_at`부터 모든 채널의 `outbox_delivery.delivered_at`(잔여 0, 초과 버전 이상) 중 가장 늦은 시각까지입니다([API 계약](api-contract.md) "지표 조회").
+
 ## 범위 판단
 
 판단 기준은 하나입니다. "이것이 빠지면 핵심 검증 시나리오나 운영 지표 중 하나를 검증할 수 없는가?" 그렇다면 포함하고, 아니면 인터페이스만 남기거나 제외합니다.

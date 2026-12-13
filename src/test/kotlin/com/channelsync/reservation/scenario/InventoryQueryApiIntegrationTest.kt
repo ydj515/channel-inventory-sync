@@ -132,10 +132,11 @@ class InventoryQueryApiIntegrationTest(
         from: LocalDate,
         to: LocalDate,
         vararg items: Map<String, Any>,
-    ): JsonNode =
-        JSON.valueToTree(
-            linkedMapOf("from" to from.toString(), "to" to to.toString(), "items" to items.toList()),
-        )
+    ): JsonNode {
+        val expected = linkedMapOf("from" to from.toString(), "to" to to.toString(), "items" to items.toList())
+        // Through text, as the response arrives: a number node then has the type its digits read as.
+        return JSON.readTree(JSON.writeValueAsString(expected))
+    }
 
     @Suppress("LongParameterList")
     private fun item(

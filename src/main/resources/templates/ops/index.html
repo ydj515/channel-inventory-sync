@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="ko" xmlns:th="http://www.thymeleaf.org">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>재고 동기화 운영 화면</title>
+  <link rel="stylesheet" th:href="@{/vendor/pico.min.css}">
+  <script th:src="@{/vendor/htmx.min.js}" defer></script>
+  <style>
+    .grid-table td, .grid-table th { text-align: center; white-space: nowrap; font-size: 0.85rem; }
+    .grid-table th:first-child, .grid-table td:first-child { text-align: left; }
+    .oversold { color: var(--pico-del-color); font-weight: bold; }
+    .sold-out { color: var(--pico-muted-color); }
+    .closed { color: var(--pico-muted-color); }
+    .blocked { color: var(--pico-ins-color); }
+    .pending { color: var(--pico-del-color); }
+    .alert-card header { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 0.5rem; }
+    .cancelled { opacity: 0.6; }
+    figure { overflow-x: auto; }
+  </style>
+</head>
+<body>
+<main class="container-fluid">
+  <h1>재고 동기화 운영 화면</h1>
+  <p><small>읽기 전용 화면입니다. 재고와 예약을 바꾸는 기능은 없습니다. 알림 목록은 5초마다 새로 고칩니다.</small></p>
+
+  <section>
+    <h2>지표</h2>
+    <div class="grid">
+      <article th:with="d=${metrics.detection}">
+        <header>감지 지연 (수신 → 감지)</header>
+        <p>표본 <strong th:text="${d.samples}">0</strong>건</p>
+        <p th:if="${d.p50Ms != null}">
+          p50 <strong th:text="${d.p50Ms} + ' ms'">-</strong>,
+          p95 <strong th:text="${d.p95Ms} + ' ms'">-</strong>,
+          최대 <strong th:text="${d.maxMs} + ' ms'">-</strong>
+        </p>
+        <p th:if="${d.p50Ms == null}"><small>끝난 표본이 없습니다.</small></p>
+      </article>
+      <article th:with="b=${metrics.blocking}">
+        <header>차단 지연 (감지 → 모든 채널에 잔여 0 전달)</header>
+        <p>표본 <strong th:text="${b.samples}">0</strong>건, 대기 <strong th:text="${b.pending}">0</strong>건</p>
+        <p th:if="${b.p50Ms != null}">
+          p50 <strong th:text="${b.p50Ms} + ' ms'">-</strong>,
+          p95 <strong th:text="${b.p95Ms} + ' ms'">-</strong>,
+          최대 <strong th:text="${b.maxMs} + ' ms'">-</strong>
+        </p>
+        <p th:if="${b.p50Ms == null}"><small>끝난 표본이 없습니다.</small></p>
+      </article>
+    </div>
+  </section>
+
+  <section th:fragment="alerts" id="alerts" hx-get="/ops/alerts" hx-trigger="every 5s" hx-swap="outerHTML">
+    <h2>오버부킹 알림 <small th:text="'(' + ${#lists.size(alerts)} + '건)'">(0건)</small></h2>
+    <p th:if="${#lists.isEmpty(alerts)}">감지된 오버부킹이 없습니다.</p>
+    <article th:each="alert : ${alerts}" class="alert-card"
+             th:classappend="${alert.status.name() == 'CANCELLED'} ? 'cancelled'">
+      <header>
+        <strong th:text="${alert.channelCode} + ' / ' + ${alert.channelReservationId}">OTA_A / N-0001</strong>
+        <span>
+          <span th:text="${alert.status.name() == 'CANCELLED'} ? '취소됨' : '확정'">확정</span>
+          · 알림 전달 <span th:text="${alert.alertDelivery}">PENDING</span>
+        </span>
+      </header>
+      <p>
+        <span th:text="${alert.roomTypeCode}">GN-DLX-DBL</span>,
+        <span th:text="${alert.checkIn} + ' ~ ' + ${alert.checkOut}">2028-01-10 ~ 2028-01-11</span>
+        (<span th:text="${alert.channelType}">NOTIFY</span>),
+        감지 <span th:text="${#temporals.format(alert.detectedAt.atZone(zone), 'yyyy-MM-dd HH:mm:ss.SSS')}">-</span>
+      </p>
+      <table>
+        <thead>
+        <tr><th>숙박일</th><th>사유</th><th>초과</th><th>채널 차단</th></tr>
+        </thead>
+        <tbody>
+        <tr th:each="date : ${alert.dates}">
+          <td th:text="${date.stayDate}">2028-01-10</td>
+          <td th:text="${date.kind.name() == 'OVERSOLD'} ? '초과 판매' : '재고 미개방'">초과 판매</td>
+          <td th:text="${date.oversoldBy != null} ? ${date.oversoldBy} + '실' : '-'">1실</td>
+          <td>
+            <span th:if="${#lists.isEmpty(date.channels)}">해당 없음</span>
+            <span th:each="sync : ${date.channels}"
+                  th:class="${sync.state.name() == 'BLOCKED'} ? 'blocked' : 'pending'"
+                  th:text="${sync.channelCode} + (${sync.state.name() == 'BLOCKED'} ? ' 차단 ' : ' 대기 ')">DIRECT 차단</span>
+          </td>
+        </tr>
+        </tbody>
+      </table>
+      <footer>
+        재배정 후보:
+        <span th:if="${#lists.isEmpty(alert.candidates)}">후보 없음</span>
+        <span th:each="candidate, it : ${alert.candidates}"
+              th:text="${candidate.roomTypeCode} + ' (등급 ' + ${candidate.grade} + ', 최소 잔여 ' + ${candidate.minAvailable} + ')' + (${it.last} ? '' : ', ')">
+          GN-JNR-STE (등급 3, 최소 잔여 5)
+        </span>
+        <br><small>후보는 지금 재고 기준의 제안이며 객실을 잡아 두지 않습니다. 배정 전에 다시 확인하세요.</small>
+      </footer>
+    </article>
+  </section>
+
+  <section>
+    <h2>재고 (오늘부터 14일)</h2>
+    <p th:if="${#lists.isEmpty(grid)}">기간 안에 개방된 재고가 없습니다.</p>
+    <figure th:unless="${#lists.isEmpty(grid)}">
+      <table class="grid-table">
+        <thead>
+        <tr>
+          <th>객실 타입</th>
+          <th th:each="date : ${dates}" th:text="${#temporals.format(date, 'MM-dd')}">01-10</th>
+        </tr>
+        </thead>
+        <tbody>
+        <tr th:each="row : ${grid}">
+          <td>
+            <strong th:text="${row.roomTypeName}">Deluxe Double</strong>
+            <br><small th:text="${row.roomTypeCode} + ' · 등급 ' + ${row.grade}">GN-DLX-DBL · 등급 2</small>
+          </td>
+          <td th:each="cell : ${row.cells}">
+            <span th:if="${cell == null}" class="closed">미개방</span>
+            <span th:if="${cell != null and cell.oversoldBy > 0}" class="oversold"
+                  th:text="'+' + ${cell.oversoldBy} + ' 초과'">+1 초과</span>
+            <span th:if="${cell != null and cell.oversoldBy == 0}"
+                  th:classappend="${cell.available == 0} ? 'sold-out'"
+                  th:text="${cell.available} + ' / ' + ${cell.total}">1 / 2</span>
+          </td>
+        </tr>
+        </tbody>
+      </table>
+    </figure>
+    <p><small>칸의 값은 잔여 / 전체 객실 수입니다. 초과 판매된 날짜는 넘은 객실 수를 표시합니다.</small></p>
+  </section>
+</main>
+</body>
+</html>
