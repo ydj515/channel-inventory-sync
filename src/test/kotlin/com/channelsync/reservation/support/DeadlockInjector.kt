@@ -23,8 +23,11 @@ import java.util.concurrent.atomic.AtomicReference
  * transaction is aborted, and any further statement in it fails with 25P02. A retry inside the
  * transaction therefore cannot succeed; only a retry in a new transaction can.
  *
- * It can also fail a transaction right after it wrote its outbox snapshots, to check that the outbox
- * rolls back with the reservation (rule 3: one transaction).
+ * It can also fail a transaction right after it wrote its outbox snapshots or its overbooking alert, to
+ * check that the outbox rolls back with the reservation (rule 3: one transaction).
+ *
+ * Every inventory update records its night and database transaction, armed or not, so a test can check
+ * the order in which each transaction locked the nights (rule 3).
  *
  * Disarmed it does nothing. Tests that arm it must call [disarm] when they end, as the application
  * context and with it this instance are shared by all integration tests.
@@ -40,6 +43,7 @@ class DeadlockInjector(
     @Volatile
     private var injectedState = DEADLOCK_DETECTED
     private val afterSnapshots = AtomicReference<String?>()
+    private val afterAlert = AtomicReference<String?>()
 
     /** Inventory updates that reached the ledger, failed or not, since the last [arm], in call order. */
     val inventoryCalls: List<InventoryCall>
@@ -65,6 +69,7 @@ class DeadlockInjector(
         passesLeft.set(passes)
         failuresLeft.set(failures)
         afterSnapshots.set(null)
+        afterAlert.set(null)
     }
 
     /** Fails the next transaction that writes outbox snapshots with [sqlState], right after it wrote them. */
@@ -72,6 +77,13 @@ class DeadlockInjector(
         arm(failures = 0)
         require(SQL_STATE.matches(sqlState)) { "Not a SQLState: $sqlState" }
         afterSnapshots.set(sqlState)
+    }
+
+    /** Fails the next transaction that writes an overbooking alert with [sqlState], right after it wrote it. */
+    fun armAfterAlert(sqlState: String) {
+        arm(failures = 0)
+        require(SQL_STATE.matches(sqlState)) { "Not a SQLState: $sqlState" }
+        afterAlert.set(sqlState)
     }
 
     fun disarm() = arm(0)
@@ -88,6 +100,10 @@ class DeadlockInjector(
 
     internal fun afterSnapshotsWritten() {
         afterSnapshots.getAndSet(null)?.let { raise(it) }
+    }
+
+    internal fun afterAlertWritten() {
+        afterAlert.getAndSet(null)?.let { raise(it) }
     }
 
     private fun raise(sqlState: String) {
@@ -175,5 +191,8 @@ private class InjectingOutboxPort(
     override fun recordOverbookingAlert(
         reservationId: Long,
         dates: List<DetectedDate>,
-    ) = delegate.recordOverbookingAlert(reservationId, dates)
+    ) {
+        delegate.recordOverbookingAlert(reservationId, dates)
+        injector.getObject().afterAlertWritten()
+    }
 }

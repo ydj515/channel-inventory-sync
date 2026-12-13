@@ -10,6 +10,7 @@ import com.channelsync.reservation.support.IntegrationTest
 import com.channelsync.reservation.support.InventoryCall
 import com.channelsync.reservation.support.InventoryRow
 import com.channelsync.reservation.support.LOCK_NOT_AVAILABLE
+import com.channelsync.reservation.support.OTA_A
 import com.channelsync.reservation.support.RAISED_EXCEPTION
 import com.channelsync.reservation.support.ReservationApi
 import com.channelsync.reservation.support.StayDateRow
@@ -139,6 +140,42 @@ class DeadlockRetryIntegrationTest(
         assertNull(fixture.reservation(DIRECT, request.channelReservationId))
         STAY.forEach { assertEquals(InventoryRow(TOTAL, SOLD_BEFORE, 0), fixture.inventory(DELUXE_DOUBLE, it)) }
         assertEquals(0, fixture.outboxRowCount())
+    }
+
+    /**
+     * The same for a notify reservation and its alert. The failure comes right after the alert was
+     * written. An alert written apart from the reservation would survive the failure, or be lost when the
+     * reservation committed without it: a resend of the key then gets the stored confirmation and never
+     * writes the alert again. So the resend after the failure must deduct and alert exactly once.
+     */
+    @Test
+    fun `rolls back a notify reservation with its alert when the transaction fails after writing the alert`() {
+        STAY.forEach { fixture.setTotal(DELUXE_DOUBLE, it, SOLD_BEFORE) }
+        val notice = CreateRequest("N-0001", DELUXE_DOUBLE, CHECK_IN, CHECK_OUT)
+        injector.armAfterAlert(RAISED_EXCEPTION)
+        val retriesBefore = deadlockRetry.retries
+
+        val failed = api.create(OTA_A, notice)
+
+        assertTrue(failed.status in SERVER_ERRORS, "expected a server error, got $failed")
+        assertEquals(0, deadlockRetry.retries - retriesBefore, "retries counted")
+        assertNull(fixture.reservation(OTA_A, notice.channelReservationId))
+        STAY.forEach { assertEquals(InventoryRow(SOLD_BEFORE, SOLD_BEFORE, 0), fixture.inventory(DELUXE_DOUBLE, it)) }
+        assertEquals(0, fixture.outboxRowCount())
+
+        injector.disarm()
+        repeat(2) { assertOk(confirmedBody(OTA_A, notice), api.create(OTA_A, notice)) }
+
+        val oversoldOnce = InventoryRow(SOLD_BEFORE, SOLD_BEFORE + 1, 1)
+        STAY.forEach { assertEquals(oversoldOnce, fixture.inventory(DELUXE_DOUBLE, it)) }
+        val alert = fixture.alerts().singleOrNull() ?: error("expected one alert: ${fixture.alerts()}")
+        assertAlert(
+            OTA_A,
+            notice,
+            STAY.map { oversold(it, by = 1) },
+            fixture.detection(OTA_A, notice.channelReservationId),
+            alert,
+        )
     }
 
     @Test

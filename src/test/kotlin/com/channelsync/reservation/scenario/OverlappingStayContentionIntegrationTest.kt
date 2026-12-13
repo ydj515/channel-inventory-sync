@@ -7,7 +7,9 @@ import com.channelsync.reservation.support.CreateRequest
 import com.channelsync.reservation.support.DELUXE_DOUBLE
 import com.channelsync.reservation.support.DIRECT
 import com.channelsync.reservation.support.DatabaseFixture
+import com.channelsync.reservation.support.DeadlockInjector
 import com.channelsync.reservation.support.IntegrationTest
+import com.channelsync.reservation.support.InventoryCall
 import com.channelsync.reservation.support.LedgerEntry
 import com.channelsync.reservation.support.LockWaitProbe
 import com.channelsync.reservation.support.OTA_A
@@ -16,6 +18,7 @@ import com.channelsync.reservation.support.PARTNER
 import com.channelsync.reservation.support.ReservationApi
 import com.channelsync.reservation.support.RowLock
 import com.channelsync.reservation.support.SnapshotRow
+import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.springframework.beans.factory.annotation.Autowired
@@ -61,11 +64,19 @@ private data class Sent(
  * errors. The test holds every night until all requests wait in an inventory update, then lets them go
  * together, so requests that lock the nights in opposite orders would meet.
  *
+ * A run without a deadlock does not prove the order, though: requests that lock in opposite orders
+ * only deadlock when they happen to interleave. So the test also records every inventory update with
+ * its database transaction and checks that each transaction updated its nights in ascending order.
+ *
  * The ledger is replayed from what the requests left behind: every deduction is a stay date row with
  * the version its update returned, and every other version of a night is a restore by a cancel. Walking
  * the versions of a night in order gives the rooms sold after each change, which is what each
  * snapshot, each pre-reserve confirmation and each notify detection must agree with.
+ *
+ * The constructor takes one more collaborator than detekt allows; grouping them would only hide what
+ * the test uses.
  */
+@Suppress("LongParameterList")
 @IntegrationTest
 class OverlappingStayContentionIntegrationTest(
     @Autowired private val fixture: DatabaseFixture,
@@ -73,6 +84,7 @@ class OverlappingStayContentionIntegrationTest(
     @Autowired private val lockWaitProbe: LockWaitProbe,
     @Autowired private val dataSource: DataSource,
     @Autowired private val deadlockRetry: DeadlockRetry,
+    @Autowired private val injector: DeadlockInjector,
     @Value("\${local.server.port}") port: Int,
 ) {
     private val api = ReservationApi(port)
@@ -101,6 +113,11 @@ class OverlappingStayContentionIntegrationTest(
         NIGHTS.forEach { fixture.openInventory(DELUXE_DOUBLE, it, total = TOTAL) }
     }
 
+    @AfterEach
+    fun disarmInjector() {
+        injector.disarm()
+    }
+
     @Test
     fun `겹치는 연박 경합`() {
         confirmedBefore.forEach { (channel, request) ->
@@ -108,6 +125,8 @@ class OverlappingStayContentionIntegrationTest(
         }
         val sent = creates + confirmedBefore
         val retriesBefore = deadlockRetry.retries
+        // Armed without failures: only starts a fresh record of inventory updates.
+        injector.arm(failures = 0)
 
         val (waits, responses) =
             RowLock.onInventoryDates(dataSource, fixture.roomTypeId(DELUXE_DOUBLE), NIGHTS).use { lock ->
@@ -127,6 +146,7 @@ class OverlappingStayContentionIntegrationTest(
             assertTrue(it.runs("update room_inventory"), "a request should wait in an inventory update: $it")
         }
         assertEquals(0, deadlockRetry.retries - retriesBefore, "deadlocks retried")
+        assertAscendingLockOrder(injector.inventoryCalls)
         val confirmedNow = sent.zip(responses).filter { (it, response) -> assertAnswer(it, response) }.map { it.first }
 
         val stored = confirmedBefore + confirmedNow
@@ -137,6 +157,15 @@ class OverlappingStayContentionIntegrationTest(
         val detected = replayLedger(entries)
         assertTrue(detected.isNotEmpty(), "the notices should have oversold some night")
         assertDetections(stored, entries, detected)
+    }
+
+    /** Each transaction updated each of its nights once, in ascending date order (rule 3). */
+    private fun assertAscendingLockOrder(calls: List<InventoryCall>) {
+        val byTransaction = calls.groupBy({ it.transactionId }, { it.stayDate })
+        assertEquals(creates.size + confirmedBefore.size, byTransaction.size, "transactions that updated the ledger")
+        byTransaction.forEach { (transactionId, nights) ->
+            assertEquals(nights.sorted().distinct(), nights, "nights of transaction $transactionId in update order")
+        }
     }
 
     private fun send(sent: Sent): ApiResponse =

@@ -74,6 +74,34 @@ class NotifyNotOpenIntegrationTest(
     }
 
     /**
+     * No night of the stay is open, so nothing is deducted and no snapshot is written; the notice is
+     * still confirmed, records both nights as not deducted, and gets one alert listing both.
+     */
+    @Test
+    fun `미개방 날짜 (통보형, 전 숙박일 미개방)`() {
+        val request = CreateRequest("N-0001", DELUXE_DOUBLE, FIRST_NIGHT, THIRD_NIGHT)
+
+        val response = api.create(OTA_A, request)
+
+        assertOk(confirmedBody(OTA_A, request), response)
+        assertNull(fixture.inventory(DELUXE_DOUBLE, FIRST_NIGHT))
+        assertNull(fixture.inventory(DELUXE_DOUBLE, SECOND_NIGHT))
+        assertEquals(
+            listOf(StayDateRow(FIRST_NIGHT, false, null), StayDateRow(SECOND_NIGHT, false, null)),
+            fixture.stayDates(OTA_A, request.channelReservationId),
+        )
+        assertEquals(emptyList(), fixture.snapshots())
+        val alert = fixture.alerts().singleOrNull() ?: error("expected one alert: ${fixture.alerts()}")
+        assertAlert(
+            OTA_A,
+            request,
+            listOf(notOpen(FIRST_NIGHT), notOpen(SECOND_NIGHT)),
+            fixture.detection(OTA_A, request.channelReservationId),
+            alert,
+        )
+    }
+
+    /**
      * Three nights, each one a different case: the first has no room left, the second is not open, the
      * third has rooms. One alert lists the first two; the third is deducted and not detected.
      */
