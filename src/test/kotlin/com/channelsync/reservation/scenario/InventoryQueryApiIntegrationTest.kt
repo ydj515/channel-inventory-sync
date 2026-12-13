@@ -112,6 +112,20 @@ class InventoryQueryApiIntegrationTest(
         assertProblem(400, "UNKNOWN_ROOM_TYPE", api.get("api/v1/inventory?roomTypeCode=GN-XXX&from=$DAY_1&to=$DAY_2"))
     }
 
+    /**
+     * A request that breaks several conditions gets the code of the first one, in the order of the
+     * contract's table: date format, then range, then room type.
+     */
+    @Test
+    fun `재고 조회 API (조건이 여럿 어긋나면 날짜 형식, 기간, 객실 타입 순으로 하나만 돌려줌)`() {
+        assertProblem(
+            400,
+            "VALIDATION_FAILED",
+            api.get("api/v1/inventory?roomTypeCode=GN-XXX&from=2028-01-1&to=${DAY_1.minusDays(1)}"),
+        )
+        assertProblem(400, "INVALID_DATE_RANGE", api.get("api/v1/inventory?roomTypeCode=GN-XXX&from=$DAY_2&to=$DAY_1"))
+    }
+
     /** The longest range allowed, 31 days with both ends, is answered. */
     @Test
     fun `재고 조회 API (31일 범위까지 조회)`() {
