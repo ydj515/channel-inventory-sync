@@ -160,9 +160,10 @@ class NotifyDetectionIntegrationTest(
     }
 
     /**
-     * Five notices on two rooms leave the date three rooms over. Cancelling one gives back exactly one
-     * room; the date is still over, so the snapshot of the change still says 0 and no alert is added
-     * or removed.
+     * Five notices on two rooms leave the date three rooms over. The last one, which was detected as
+     * oversold, is cancelled: its night was deducted, so the cancel gives back exactly one room even
+     * though the deduction went past the total. The date is still over, so the snapshot of the change
+     * still says 0 and no alert is added or removed.
      */
     @Test
     fun `초과 상태의 취소`() {
@@ -172,7 +173,11 @@ class NotifyDetectionIntegrationTest(
         val alertsBefore = fixture.alerts()
         assertEquals(NOTICES - ROOMS, alertsBefore.size, "the date should be three rooms over: $alertsBefore")
         val snapshotsBefore = fixture.snapshots()
-        val (channel, cancelled) = notices.first()
+        val (channel, cancelled) = notices.last()
+        assertTrue(
+            alertsBefore.any { it.channelReservationId == cancelled.channelReservationId },
+            "the cancelled notice should be one detected as oversold: $alertsBefore",
+        )
 
         val response = api.cancel(channel, cancelled.channelReservationId)
 
