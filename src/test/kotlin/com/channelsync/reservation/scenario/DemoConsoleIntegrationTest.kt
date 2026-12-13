@@ -179,7 +179,9 @@ class DemoConsoleIntegrationTest(
             "cancel-overbooked",
             "duplicate-and-early-cancel",
         ).forEach { scenario -> assertTrue("demo/scenarios/$scenario" in html, "button of $scenario") }
-        assertTrue("demo/channels/OTA_B/fault" in html, "fault switch of OTA_B")
+        ALL_CHANNELS.forEach { channel ->
+            assertTrue("demo/channels/$channel/fault?enabled=true" in html, "fault switch of $channel")
+        }
         assertTrue("src=\"/ops\"" in html, "ops screen next to the console")
 
         val date = unusedDate()
@@ -321,6 +323,14 @@ class DemoConsoleIntegrationTest(
         assertEquals(200, request.httpStatus)
         assertEquals("CANCELLED", request.status)
         assertEquals("RESTORED", request.path, "a confirmed reservation gives its room back")
+        assertNull(request.inventoryVersion, "a restore records no version")
+        assertTrue(
+            !run.body
+                .get("requests")
+                .get(0)
+                .has("inventoryVersion"),
+            "field of a restore",
+        )
         assertEquals(run.before!!.first - 1, run.after!!.first, "one room restored")
         val row = assertNotNull(fixture.inventory(DELUXE_DOUBLE, date))
         assertTrue(row.remaining <= 0, "still no room left on $date: $row")
@@ -404,6 +414,15 @@ class DemoConsoleIntegrationTest(
         }
         assertEquals(404, api.post("demo/api/channels/NO_SUCH/fault?enabled=true").status, "channel not seeded")
         assertEquals(404, api.post("demo/channels/NO_SUCH/fault?enabled=true").status, "switch of no channel")
+
+        // The switch of the console page: it answers with the switches, the pressed one turned.
+        val pressed = api.post("demo/channels/$OTA_A/fault?enabled=true")
+        assertEquals(200, pressed.status, "switch of $OTA_A")
+        val switches = pressed.rawBody()
+        assertTrue("demo/channels/$OTA_A/fault?enabled=false" in switches, "switch of $OTA_A turns it off next")
+        assertTrue("$OTA_A 장애 중" in switches, "state of $OTA_A")
+        assertEquals(200, api.post("demo/channels/$OTA_A/fault?enabled=false").status, "switch of $OTA_A back")
+        assertTrue("$OTA_A 정상" in api.get("demo").rawBody(), "state of $OTA_A after the switch")
     }
 
     @Test
@@ -418,14 +437,26 @@ class DemoConsoleIntegrationTest(
             .update()
         val before = fixture.contentDigest()
 
+        // With a fault on, a run that sends nothing still reports no failing channel: nothing was delivered.
+        assertEquals(200, api.post("demo/api/channels/$OTA_B/fault?enabled=true").status, "fault on")
+        try {
+            assertSendsNothing()
+        } finally {
+            api.post("demo/api/channels/$OTA_B/fault?enabled=false")
+        }
+        assertEquals(before, fixture.contentDigest(), "nothing changed")
+    }
+
+    private fun assertSendsNothing() {
         listOf("pre-reserve-burst", "notify-oversell", "duplicate-and-early-cancel").forEach { scenario ->
             val run = run(scenario)
             assertTrue(!run.executed, "$scenario without an unused date")
             assertTrue(run.requests.isEmpty(), "$scenario sent requests")
             assertTrue("다시 시작" in run.message, "$scenario asks for a restart: ${run.message}")
             assertTrue(run.omits("stayDate", "before", "after"), "fields of $scenario that sent nothing")
+            assertEquals(false, run.body.get("concurrent").booleanValue(), "$scenario released nothing")
+            assertEquals(0, run.body.get("failingChannels").size(), "failing channels of $scenario")
         }
-        assertEquals(before, fixture.contentDigest(), "nothing changed")
     }
 
     private fun assertNotifyOversell(

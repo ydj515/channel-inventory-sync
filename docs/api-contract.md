@@ -284,7 +284,7 @@ Outbox 이벤트 유형은 `OVERBOOKING_DETECTED`이고, 통보형 예약 1건�
 | 엔드포인트 | 용도 |
 | --- | --- |
 | `GET /demo` | 콘솔 화면. 시나리오 버튼, 요청 흐름 그림, 채널 장애 스위치, 운영 화면(`/ops`)을 함께 보여 줌 |
-| `POST /demo/scenarios/{scenario}` | 시나리오 실행. 결과를 화면 조각(HTML)으로 돌려줌. 조각에는 요청 기록 표와 흐름 그림이 다시 보여 줄 실행 결과 JSON이 들어 있음 |
+| `POST /demo/scenarios/{scenario}` | 시나리오 실행. 결과를 화면 조각(HTML)으로 돌려줌. 실행했을 때만 조각에 요청 기록 표와 흐름 그림이 다시 보여 줄 실행 결과 JSON이 들어 있고, 실행하지 않았으면 안내만 있음 |
 | `POST /demo/channels/{channelCode}/fault?enabled=` | 채널 장애 켜기·끄기. 스위치 조각(HTML)을 돌려줌 |
 | `POST /demo/api/scenarios/{scenario}` | 시나리오 실행. 결과를 JSON으로 돌려줌 |
 | `POST /demo/api/channels/{channelCode}/fault?enabled=` | 채널 장애 켜기·끄기. `{"channelCode": "OTA_B", "failing": true}` |

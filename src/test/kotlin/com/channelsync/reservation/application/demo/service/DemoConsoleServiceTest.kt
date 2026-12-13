@@ -59,7 +59,9 @@ class DemoConsoleServiceTest {
 
     @Test
     fun `시연 사전 확보형 폭주 실행 중 다른 버튼`() {
-        val entered = CountDownLatch(1)
+        // The second press comes once every create of the burst is in flight, so that any later create
+        // could only come from the second press.
+        val entered = CountDownLatch(BURST_REQUESTS)
         val release = CountDownLatch(1)
         val api =
             FakeApi { _ ->
@@ -71,15 +73,16 @@ class DemoConsoleServiceTest {
 
         Executors.newVirtualThreadPerTaskExecutor().use { executor ->
             val first = executor.submit<Any> { console.run(DemoScenario.PRE_RESERVE_BURST) }
-            assertTrue(entered.await(WAIT_SECONDS, TimeUnit.SECONDS), "the burst started")
+            assertTrue(entered.await(WAIT_SECONDS, TimeUnit.SECONDS), "every create of the burst in flight")
             val creates = api.creates.get()
+            assertEquals(BURST_REQUESTS, creates, "creates of the burst")
 
             val second = console.run(DemoScenario.NOTIFY_OVERSELL)
 
             assertFalse(second.executed, "a press while another scenario runs")
             assertTrue(second.requests.isEmpty(), "requests of the second press")
             assertTrue("실행 중" in second.message, second.message)
-            assertTrue(creates <= BURST_REQUESTS, "creates sent")
+            assertEquals(creates, api.creates.get(), "creates sent by the second press")
             release.countDown()
             first.get(WAIT_SECONDS, TimeUnit.SECONDS)
         }

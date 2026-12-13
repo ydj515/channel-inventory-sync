@@ -38,7 +38,7 @@
 
 - 행 삭제나 초기화 버튼 (불변 규칙 6. 작성자 결정: 새 날짜를 쓰는 방식)
 - 운영 화면 변경. 운영 화면은 읽기 전용으로 둡니다.
-- compose 앱의 기본 켜기. compose에서는 `RESERVATION_DEMO_ENABLED=true`로 켤 수 있게만 둡니다.
+- compose 앱에서 켜기. compose는 제출용 실행 경로라 콘솔을 켜지 않고, 콘솔은 `mise run dev` 전용입니다.
 
 ## 관련 불변 규칙
 
