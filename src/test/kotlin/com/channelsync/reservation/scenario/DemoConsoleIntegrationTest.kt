@@ -125,6 +125,12 @@ class DemoConsoleIntegrationTest(
     fun startFromSeed() {
         fixture.reset()
         assertEquals(200, api.post("demo/api/seed").status, "seed")
+        // Faults live in the application's memory, not in the database: a test that failed while a fault
+        // was on must not leave it on for the next one.
+        ALL_CHANNELS.forEach { channel ->
+            val off = api.post("demo/api/channels/$channel/fault?enabled=false")
+            assertEquals(200, off.status, "fault of $channel off")
+        }
     }
 
     @Test
@@ -439,11 +445,15 @@ class DemoConsoleIntegrationTest(
 
         // With a fault on, a run that sends nothing still reports no failing channel: nothing was delivered.
         assertEquals(200, api.post("demo/api/channels/$OTA_B/fault?enabled=true").status, "fault on")
-        try {
-            assertSendsNothing()
-        } finally {
-            api.post("demo/api/channels/$OTA_B/fault?enabled=false")
-        }
+        assertSendsNothing()
+
+        // The button of the console page answers with the guidance alone: no log rows, no flow to replay.
+        val fragment = api.post("demo/scenarios/notify-oversell")
+        assertEquals(200, fragment.status, "button")
+        val result = fragment.rawBody()
+        assertTrue("다시 시작" in result, "guidance in the result")
+        assertTrue("flow-data" !in result, "flow data of a run that sent nothing")
+        assertTrue("<td class=\"id\">" !in result, "log rows of a run that sent nothing")
         assertEquals(before, fixture.contentDigest(), "nothing changed")
     }
 
