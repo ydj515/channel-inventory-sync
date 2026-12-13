@@ -283,8 +283,8 @@ Outbox 이벤트 유형은 `OVERBOOKING_DETECTED`이고, 통보형 예약 1건�
 
 | 엔드포인트 | 용도 |
 | --- | --- |
-| `GET /demo` | 콘솔 화면. 시나리오 버튼, 채널 장애 스위치, 운영 화면(`/ops`)을 함께 보여 줌 |
-| `POST /demo/scenarios/{scenario}` | 시나리오 실행. 결과를 화면 조각(HTML)으로 돌려줌 |
+| `GET /demo` | 콘솔 화면. 시나리오 버튼, 요청 흐름 그림, 채널 장애 스위치, 운영 화면(`/ops`)을 함께 보여 줌 |
+| `POST /demo/scenarios/{scenario}` | 시나리오 실행. 결과를 화면 조각(HTML)으로 돌려줌. 조각에는 요청 기록 표와 흐름 그림이 다시 보여 줄 실행 결과 JSON이 들어 있음 |
 | `POST /demo/channels/{channelCode}/fault?enabled=` | 채널 장애 켜기·끄기. 스위치 조각(HTML)을 돌려줌 |
 | `POST /demo/api/scenarios/{scenario}` | 시나리오 실행. 결과를 JSON으로 돌려줌 |
 | `POST /demo/api/channels/{channelCode}/fault?enabled=` | 채널 장애 켜기·끄기. `{"channelCode": "OTA_B", "failing": true}` |
@@ -310,13 +310,35 @@ Outbox 이벤트 유형은 `OVERBOOKING_DETECTED`이고, 통보형 예약 1건�
       "channelCode": "OTA_B",
       "channelReservationId": "DEMO-MJ4K2Q1A-1-01",
       "httpStatus": 200,
-      "response": { "channelCode": "OTA_B", "channelReservationId": "DEMO-MJ4K2Q1A-1-01", "result": "CONFIRMED", "...": "..." }
+      "response": { "channelCode": "OTA_B", "channelReservationId": "DEMO-MJ4K2Q1A-1-01", "result": "CONFIRMED", "...": "..." },
+      "path": "OVERSOLD",
+      "inventoryVersion": 3,
+      "startedMs": 0.4,
+      "finishedMs": 31.2
     }
-  ]
+  ],
+  "concurrent": true,
+  "before": { "total": 2, "sold": 0, "version": 0 },
+  "after": { "total": 2, "sold": 5, "version": 5 },
+  "failingChannels": []
 }
 ```
 
-- `stayDate`는 아무것도 보내지 않았으면 뺍니다. `requests[].response`는 예약 API가 돌려준 본문 그대로입니다.
+- `stayDate`, `before`, `after`는 아무것도 보내지 않았으면 뺍니다. `requests[].response`는 예약 API가 돌려준 본문 그대로입니다.
+- `before`, `after`는 실행 전후 `stayDate`의 `GN-DLX-DBL` 재고 행입니다. `concurrent`는 요청을 한꺼번에 풀어 보냈는지입니다.
+- `startedMs`, `finishedMs`는 요청을 풀어 보낸 시각부터 잰 각 요청의 시작과 끝(밀리초, 소수 첫째 자리)입니다. 콘솔 안에서 잰 값이라 네트워크 왕복이 들어 있습니다.
+- `path`는 콘솔이 응답과 실행 뒤 DB를 대조해 정한 내부 경로이고, 흐름 그림이 이 값으로 요청을 움직입니다. `inventoryVersion`은 그 요청이 재고 행을 바꿔 만든 버전으로, 같은 행의 잠금을 잡은 순서입니다. 재고를 바꾸지 않은 요청에는 없습니다.
+
+| `path` | 뜻 | 정하는 근거 |
+| --- | --- | --- |
+| `DEDUCTED` | 확정, 1실 차감 | `CONFIRMED`이고 예약의 숙박일 행이 초과가 아님 |
+| `OVERSOLD` | 확정, 초과 감지 | `CONFIRMED`이고 숙박일 행이 초과로 표시됨 |
+| `REJECTED` | 거절, 키 행까지 롤백 | `REJECTED`(`SOLD_OUT` 등) |
+| `REPLAYED` | 키 행의 저장된 응답 반환 | 같은 실행에서 이미 확정된 키, 또는 재고 행이 바뀌지 않은 취소 |
+| `ALREADY_CANCELLED` | 거절, 이미 취소된 키 | `reason`이 `ALREADY_CANCELLED` |
+| `CANCEL_RECORDED` | 취소 선도착만 기록 | 취소 뒤 예약 상태가 `CANCELLED_BEFORE_CREATE` |
+| `RESTORED` | 취소, 1실 복구 | 취소이고 재고 행 버전이 올라감 |
+| `REFUSED` | 요청 오류 | HTTP 200이 아님 |
 
 ## 시나리오별 기대 응답
 

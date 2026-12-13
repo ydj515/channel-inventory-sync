@@ -2,7 +2,9 @@ package com.channelsync.reservation.infrastructure.demo
 
 import com.channelsync.reservation.application.demo.DEMO_ENABLED_PROPERTY
 import com.channelsync.reservation.application.demo.port.out.DemoDataPort
+import com.channelsync.reservation.application.demo.result.DemoInventory
 import com.channelsync.reservation.application.demo.result.DemoReservation
+import com.channelsync.reservation.application.demo.result.ReservationFacts
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
 import org.springframework.jdbc.core.simple.JdbcClient
 import org.springframework.stereotype.Repository
@@ -126,4 +128,48 @@ class DemoDataJdbcAdapter(
                 )
             }.optional()
             .orElse(null)
+
+    override fun inventory(
+        roomTypeCode: String,
+        stayDate: LocalDate,
+    ): DemoInventory? =
+        jdbcClient
+            .sql(
+                """
+                SELECT i.total, i.sold, i.version
+                  FROM room_inventory i
+                  JOIN room_type rt ON rt.id = i.room_type_id
+                 WHERE rt.code = :roomTypeCode AND i.stay_date = :stayDate
+                """.trimIndent(),
+            ).param("roomTypeCode", roomTypeCode)
+            .param("stayDate", stayDate)
+            .query { rs, _ -> DemoInventory(rs.getInt("total"), rs.getInt("sold"), rs.getLong("version")) }
+            .optional()
+            .orElse(null)
+
+    override fun reservationFacts(
+        stayDate: LocalDate,
+        channelReservationIds: Collection<String>,
+    ): List<ReservationFacts> {
+        if (channelReservationIds.isEmpty()) return emptyList()
+        return jdbcClient
+            .sql(
+                """
+                SELECT r.channel, r.channel_reservation_id, r.status, r.overbooked, sd.inventory_version
+                  FROM reservation r
+                  LEFT JOIN reservation_stay_date sd ON sd.reservation_id = r.id AND sd.stay_date = :stayDate
+                 WHERE r.channel_reservation_id IN (:ids)
+                """.trimIndent(),
+            ).param("stayDate", stayDate)
+            .param("ids", channelReservationIds.distinct())
+            .query { rs, _ ->
+                ReservationFacts(
+                    channelCode = rs.getString("channel"),
+                    channelReservationId = rs.getString("channel_reservation_id"),
+                    status = rs.getString("status"),
+                    overbooked = rs.getBoolean("overbooked"),
+                    inventoryVersion = rs.getObject("inventory_version", java.lang.Long::class.java)?.toLong(),
+                )
+            }.list()
+    }
 }

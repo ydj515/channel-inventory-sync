@@ -14,6 +14,8 @@ import com.channelsync.reservation.application.demo.port.out.ReservationApiPort
 import com.channelsync.reservation.application.demo.result.ChannelFault
 import com.channelsync.reservation.application.demo.result.DemoScenario
 import com.channelsync.reservation.application.demo.result.RequestAction
+import com.channelsync.reservation.application.demo.result.RequestPath
+import com.channelsync.reservation.application.demo.result.ReservationFacts
 import com.channelsync.reservation.application.demo.result.ScenarioRun
 import com.channelsync.reservation.application.demo.result.SeedRange
 import com.channelsync.reservation.application.demo.result.SentRequest
@@ -37,6 +39,10 @@ private const val OVERSELL_NOTICES = 5
 
 /** Times the console resends one create in "중복 재전송". */
 private const val RESENDS = 3
+
+private const val HTTP_OK = 200
+private const val CANCELLED_BEFORE_CREATE = "CANCELLED_BEFORE_CREATE"
+private const val NANOS_PER_MILLI = 1_000_000.0
 
 private const val RESTART_MESSAGE =
     "쓰지 않은 날짜가 없습니다. 앱을 다시 시작하면 빈 DB에 14일치 재고가 새로 열립니다(mise run dev)."
@@ -110,51 +116,85 @@ class DemoConsoleService(
     private fun preReserveBurst(tag: String): ScenarioRun {
         val date = unusedDate() ?: return skipped(DemoScenario.PRE_RESERVE_BURST, RESTART_MESSAGE)
         val channels = listOf(DIRECT, PARTNER)
-        val requests =
+        return send(DemoScenario.PRE_RESERVE_BURST, date, concurrent = true) {
             sender.together(
                 (1..BURST_REQUESTS).map { n ->
-                    { sender.create(channels[n % channels.size], reservationId(tag, n), date) }
+                    { origin -> sender.create(channels[n % channels.size], reservationId(tag, n), date, origin) }
                 },
             )
-        return executed(DemoScenario.PRE_RESERVE_BURST, date, requests)
+        }
     }
 
     private fun notifyOversell(tag: String): ScenarioRun {
         val date = unusedDate() ?: return skipped(DemoScenario.NOTIFY_OVERSELL, RESTART_MESSAGE)
         val channels = listOf(OTA_A, OTA_B)
-        val requests =
+        return send(DemoScenario.NOTIFY_OVERSELL, date, concurrent = true) {
             sender.together(
                 (1..OVERSELL_NOTICES).map { n ->
-                    { sender.create(channels[n % channels.size], reservationId(tag, n), date) }
+                    { origin -> sender.create(channels[n % channels.size], reservationId(tag, n), date, origin) }
                 },
             )
-        return executed(DemoScenario.NOTIFY_OVERSELL, date, requests)
+        }
     }
 
     private fun mixedTypes(tag: String): ScenarioRun {
         val date =
             data.latestOversoldDate(DEMO_ROOM_TYPE)
                 ?: return skipped(DemoScenario.MIXED_TYPES, "초과된 날짜가 없습니다. 먼저 '통보형 초과'를 실행하세요.")
-        return executed(DemoScenario.MIXED_TYPES, date, listOf(sender.create(DIRECT, reservationId(tag, 1), date)))
+        return send(DemoScenario.MIXED_TYPES, date, concurrent = false) {
+            val origin = System.nanoTime()
+            listOf(sender.create(DIRECT, reservationId(tag, 1), date, origin))
+        }
     }
 
     private fun cancelOverbooked(): ScenarioRun {
         val reservation =
             data.latestOverbookedReservation()
                 ?: return skipped(DemoScenario.CANCEL_OVERBOOKED, "확정 상태의 초과 예약이 없습니다. 먼저 '통보형 초과'를 실행하세요.")
-        val request = sender.cancel(reservation.channelCode, reservation.channelReservationId)
-        return executed(DemoScenario.CANCEL_OVERBOOKED, reservation.checkIn, listOf(request))
+        return send(DemoScenario.CANCEL_OVERBOOKED, reservation.checkIn, concurrent = false) {
+            val origin = System.nanoTime()
+            listOf(sender.cancel(reservation.channelCode, reservation.channelReservationId, origin))
+        }
     }
 
     private fun duplicateAndEarlyCancel(tag: String): ScenarioRun {
         val date = unusedDate() ?: return skipped(DemoScenario.DUPLICATE_AND_EARLY_CANCEL, RESTART_MESSAGE)
         val resent = reservationId(tag, 1)
         val cancelledFirst = reservationId(tag, 2)
-        val requests =
-            List(RESENDS) { sender.create(DIRECT, resent, date) } +
-                sender.cancel(DIRECT, cancelledFirst) +
-                sender.create(DIRECT, cancelledFirst, date)
-        return executed(DemoScenario.DUPLICATE_AND_EARLY_CANCEL, date, requests)
+        return send(DemoScenario.DUPLICATE_AND_EARLY_CANCEL, date, concurrent = false) {
+            val origin = System.nanoTime()
+            List(RESENDS) { sender.create(DIRECT, resent, date, origin) } +
+                sender.cancel(DIRECT, cancelledFirst, origin) +
+                sender.create(DIRECT, cancelledFirst, date, origin)
+        }
+    }
+
+    /**
+     * Sends the requests of one run on [date] and reads back what they did: the ledger row before and
+     * after, and per request the path it took and the ledger version it produced.
+     */
+    private fun send(
+        scenario: DemoScenario,
+        date: LocalDate,
+        concurrent: Boolean,
+        requests: () -> List<SentRequest>,
+    ): ScenarioRun {
+        val before = data.inventory(DEMO_ROOM_TYPE, date)
+        val sent = requests()
+        val after = data.inventory(DEMO_ROOM_TYPE, date)
+        val facts = data.reservationFacts(date, sent.map { it.channelReservationId })
+        val traced = trace(sent, facts, ledgerChanged = after != null && after.version != before?.version)
+        return ScenarioRun(
+            scenario = scenario,
+            executed = true,
+            stayDate = date,
+            message = "$date: ${summary(traced)}",
+            requests = traced,
+            concurrent = concurrent,
+            before = before,
+            after = after,
+            failingChannels = faults.failingChannels(),
+        )
     }
 
     private fun unusedDate(): LocalDate? {
@@ -177,24 +217,73 @@ private fun reservationId(
     n: Int,
 ): String = "$tag-${n.toString().padStart(2, '0')}"
 
-private fun executed(
-    scenario: DemoScenario,
-    date: LocalDate,
+/**
+ * The path of each request, in the order they were sent. A create is a replay when an earlier create
+ * of the run confirmed the same key; a cancel restored a room only when the run changed the ledger.
+ */
+private fun trace(
     requests: List<SentRequest>,
-): ScenarioRun {
-    val summary =
-        requests
-            .groupingBy { it.outcome }
-            .eachCount()
-            .entries
-            .joinToString(", ") { (outcome, count) -> "$outcome ${count}건" }
-    return ScenarioRun(scenario, executed = true, stayDate = date, message = "$date: $summary", requests = requests)
+    facts: List<ReservationFacts>,
+    ledgerChanged: Boolean,
+): List<SentRequest> {
+    val byKey = facts.associateBy { it.channelCode to it.channelReservationId }
+    val confirmed = mutableSetOf<Pair<String, String>>()
+    return requests.map { request ->
+        val key = request.channelCode to request.channelReservationId
+        val fact = byKey[key]
+        val body = request.reply.body
+        val path =
+            when {
+                request.reply.httpStatus != HTTP_OK -> {
+                    RequestPath.REFUSED
+                }
+
+                request.action == RequestAction.CANCEL -> {
+                    when {
+                        fact?.status == CANCELLED_BEFORE_CREATE -> RequestPath.CANCEL_RECORDED
+                        ledgerChanged -> RequestPath.RESTORED
+                        else -> RequestPath.REPLAYED
+                    }
+                }
+
+                body["reason"] == "ALREADY_CANCELLED" -> {
+                    RequestPath.ALREADY_CANCELLED
+                }
+
+                body["result"] == "REJECTED" -> {
+                    RequestPath.REJECTED
+                }
+
+                !confirmed.add(key) -> {
+                    RequestPath.REPLAYED
+                }
+
+                fact?.overbooked == true -> {
+                    RequestPath.OVERSOLD
+                }
+
+                else -> {
+                    RequestPath.DEDUCTED
+                }
+            }
+        val version = if (path == RequestPath.DEDUCTED || path == RequestPath.OVERSOLD) fact?.inventoryVersion else null
+        request.copy(path = path, inventoryVersion = version)
+    }
 }
+
+private fun summary(requests: List<SentRequest>): String =
+    requests
+        .groupingBy { it.outcome }
+        .eachCount()
+        .entries
+        .joinToString(", ") { (outcome, count) -> "$outcome ${count}건" }
 
 private fun skipped(
     scenario: DemoScenario,
     message: String,
 ): ScenarioRun = ScenarioRun(scenario, executed = false, stayDate = null, message = message, requests = emptyList())
+
+private fun millisSince(origin: Long): Double = (System.nanoTime() - origin) / NANOS_PER_MILLI
 
 /** The requests of the console, sent to the reservation API as the channels send them. */
 private class ChannelRequests(
@@ -204,26 +293,32 @@ private class ChannelRequests(
         channelCode: String,
         channelReservationId: String,
         date: LocalDate,
+        origin: Long,
     ): SentRequest {
+        val started = millisSince(origin)
         val reply = api.create(channelCode, channelReservationId, DEMO_ROOM_TYPE, date, date.plusDays(1))
-        return SentRequest(RequestAction.CREATE, channelCode, channelReservationId, reply)
+        return SentRequest(RequestAction.CREATE, channelCode, channelReservationId, reply, started, millisSince(origin))
     }
 
     fun cancel(
         channelCode: String,
         channelReservationId: String,
+        origin: Long,
     ): SentRequest {
+        val started = millisSince(origin)
         val reply = api.cancel(channelCode, channelReservationId)
-        return SentRequest(RequestAction.CANCEL, channelCode, channelReservationId, reply)
+        return SentRequest(RequestAction.CANCEL, channelCode, channelReservationId, reply, started, millisSince(origin))
     }
 
     /**
      * Sends every call from its own thread and releases them together once all threads wait, so that
-     * the requests contend in the application rather than arrive one after the other.
+     * the requests contend in the application rather than arrive one after the other. Each call gets
+     * the release time, from which it measures its own.
      */
-    fun together(calls: List<() -> SentRequest>): List<SentRequest> {
+    fun together(calls: List<(Long) -> SentRequest>): List<SentRequest> {
         val ready = CountDownLatch(calls.size)
         val start = CountDownLatch(1)
+        val origin = AtomicLong()
         return Executors.newVirtualThreadPerTaskExecutor().use { executor ->
             val futures =
                 calls.map { call ->
@@ -231,11 +326,12 @@ private class ChannelRequests(
                         Callable {
                             ready.countDown()
                             start.await()
-                            call()
+                            call(origin.get())
                         },
                     )
                 }
             ready.await()
+            origin.set(System.nanoTime())
             start.countDown()
             futures.map { it.get() }
         }

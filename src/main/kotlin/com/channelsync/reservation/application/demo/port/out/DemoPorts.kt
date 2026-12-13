@@ -1,7 +1,9 @@
 package com.channelsync.reservation.application.demo.port.out
 
 import com.channelsync.reservation.application.demo.result.ApiReply
+import com.channelsync.reservation.application.demo.result.DemoInventory
 import com.channelsync.reservation.application.demo.result.DemoReservation
+import com.channelsync.reservation.application.demo.result.ReservationFacts
 import java.time.LocalDate
 
 /** Demo data of the console: the seed and the lookups that pick what a scenario works on. */
@@ -27,6 +29,18 @@ interface DemoDataPort {
 
     /** The confirmed overbooked reservation detected last, or `null` when there is none. */
     fun latestOverbookedReservation(): DemoReservation?
+
+    /** The ledger row of [roomTypeCode] on [stayDate], or `null` when the night is not open. */
+    fun inventory(
+        roomTypeCode: String,
+        stayDate: LocalDate,
+    ): DemoInventory?
+
+    /** Rows stored under the reservation numbers [channelReservationIds], with their deduction of [stayDate]. */
+    fun reservationFacts(
+        stayDate: LocalDate,
+        channelReservationIds: Collection<String>,
+    ): List<ReservationFacts>
 }
 
 /** The reservation API of this application, called over HTTP as a channel calls it. */

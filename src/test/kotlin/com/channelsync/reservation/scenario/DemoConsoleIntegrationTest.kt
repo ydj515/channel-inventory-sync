@@ -40,13 +40,20 @@ private val PRE_RESERVE_CHANNELS = setOf(DIRECT, PARTNER)
 private val NOTIFY_CHANNELS = setOf(OTA_A, OTA_B)
 private val ALL_CHANNELS = PRE_RESERVE_CHANNELS + NOTIFY_CHANNELS
 
-/** One request the console sent, with the response the reservation API gave it. */
+/**
+ * One request the console sent, with the response the reservation API gave it, the path the console
+ * read from the database afterwards and the request's own time from the release of the run.
+ */
 private data class SentRequest(
     val action: String,
     val channelCode: String,
     val channelReservationId: String,
     val httpStatus: Int,
     val response: JsonNode,
+    val path: String,
+    val inventoryVersion: Long?,
+    val startedMs: Double,
+    val finishedMs: Double,
 ) {
     val result: String? get() = response.get("result")?.stringValue()
     val reason: String? get() = response.get("reason")?.stringValue()
@@ -62,7 +69,13 @@ private data class ScenarioRun(
     val stayDate: LocalDate?,
     val message: String,
     val requests: List<SentRequest>,
-)
+    val concurrent: Boolean,
+    /** Sold rooms and version of the ledger row of [stayDate] before and after the run. */
+    val before: Pair<Int, Long>?,
+    val after: Pair<Int, Long>?,
+) {
+    fun paths(path: String) = requests.filter { it.path == path }
+}
 
 /**
  * The scenario console of task 08 (docs/scenarios.md, "시나리오 콘솔"): buttons that act as the channels
@@ -140,7 +153,11 @@ class DemoConsoleIntegrationTest(
         val result = fragment.rawBody()
         assertTrue(date.toString() in result, "stay date in the result")
         assertTrue("CONFIRMED" in result, "results in the result")
-        assertEquals(5, fixture.ledgerEntries(DELUXE_DOUBLE).count { it.stayDate == date }, "notices sent")
+        val sent = fixture.ledgerEntries(DELUXE_DOUBLE).filter { it.stayDate == date }
+        assertEquals(5, sent.size, "notices sent")
+        sent.forEach { assertTrue(it.channelReservationId in result, "row of ${it.channelReservationId}") }
+        assertTrue("id=\"flow-data\"" in result, "data the flow animation replays")
+        assertTrue("OVERSOLD" in result, "paths in the flow data")
     }
 
     @Test
@@ -164,6 +181,16 @@ class DemoConsoleIntegrationTest(
         assertEquals(8, soldOut.size, "sold out")
         assertEquals(2, fixture.inventory(DELUXE_DOUBLE, date)?.sold, "sold on $date")
         assertEquals(before.except(date), ledger().except(date), "every other date and room type")
+
+        // What the flow animation replays: released together, two deductions in lock order, eight rollbacks.
+        assertTrue(run.concurrent, "released together")
+        assertEquals(0 to 0L, run.before, "ledger row before")
+        assertEquals(2 to 2L, run.after, "ledger row after")
+        assertEquals(confirmed.map { it.key }.toSet(), run.paths("DEDUCTED").map { it.key }.toSet(), "deducted")
+        assertEquals(setOf(1L, 2L), run.paths("DEDUCTED").mapNotNull { it.inventoryVersion }.toSet(), "lock order")
+        assertEquals(soldOut.map { it.key }.toSet(), run.paths("REJECTED").map { it.key }.toSet(), "rolled back")
+        assertTrue(run.paths("REJECTED").all { it.inventoryVersion == null }, "no version for a rollback")
+        assertTimes(run)
 
         // The requests went through the reservation API: each confirmed one was stored with its receipt time.
         confirmed.forEach { request ->
@@ -207,6 +234,7 @@ class DemoConsoleIntegrationTest(
         assertEquals(200, request.httpStatus)
         assertEquals("REJECTED", request.result)
         assertEquals("SOLD_OUT", request.reason)
+        assertEquals("REJECTED", request.path, "rolled back")
         assertEquals(oversold, fixture.inventory(DELUXE_DOUBLE, date), "ledger row of $date")
     }
 
@@ -227,6 +255,8 @@ class DemoConsoleIntegrationTest(
         assertEquals(latest.channel to latest.channelReservationId, request.key, "the latest overbooked reservation")
         assertEquals(200, request.httpStatus)
         assertEquals("CANCELLED", request.status)
+        assertEquals("RESTORED", request.path, "a confirmed reservation gives its room back")
+        assertEquals(run.before!!.first - 1, run.after!!.first, "one room restored")
         val row = assertNotNull(fixture.inventory(DELUXE_DOUBLE, date))
         assertTrue(row.remaining <= 0, "still no room left on $date: $row")
         val alert = opsQuery.alerts().single { it.channelReservationId == latest.channelReservationId }
@@ -260,6 +290,15 @@ class DemoConsoleIntegrationTest(
         val row = assertNotNull(fixture.inventory(DELUXE_DOUBLE, date))
         assertEquals(1, row.sold, "deducted once for the resent key, never for the cancelled one")
         assertEquals(1L, row.version, "ledger changes on $date")
+
+        assertTrue(!run.concurrent, "sent one after the other")
+        assertEquals(
+            listOf("DEDUCTED", "REPLAYED", "REPLAYED", "CANCEL_RECORDED", "ALREADY_CANCELLED"),
+            run.requests.map { it.path },
+            "paths",
+        )
+        assertEquals(listOf(1L), run.requests.mapNotNull { it.inventoryVersion }, "one deduction")
+        assertTimes(run)
     }
 
     @Test
@@ -329,6 +368,23 @@ class DemoConsoleIntegrationTest(
         val overbooked = keys.count { (channel, id) -> fixture.detection(channel, id)?.overbooked == true }
         assertEquals(3, overbooked, "overbooked reservations on $date")
         assertEquals(3, fixture.alerts().count { (it.channel to it.channelReservationId) in keys }, "ops alerts")
+
+        assertTrue(run.concurrent, "released together")
+        val oversold = run.paths("OVERSOLD").map { it.key }.toSet()
+        val detected = keys.filter { (channel, id) -> fixture.detection(channel, id)?.overbooked == true }
+        assertEquals(detected.toSet(), oversold, "oversold")
+        assertEquals(2, run.paths("DEDUCTED").size, "deducted within stock")
+        assertEquals((1L..5L).toList(), run.requests.mapNotNull { it.inventoryVersion }.sorted(), "lock order")
+        assertEquals(5 to 5L, run.after, "ledger row after")
+        assertTimes(run)
+    }
+
+    /** Each request has its own time on the run's axis, and the axis starts at the release. */
+    private fun assertTimes(run: ScenarioRun) {
+        run.requests.forEach { request ->
+            assertTrue(request.startedMs >= 0.0, "start of ${request.channelReservationId}")
+            assertTrue(request.finishedMs >= request.startedMs, "end of ${request.channelReservationId}")
+        }
     }
 
     /** The earliest seeded date whose deluxe double row was never changed. */
@@ -375,9 +431,19 @@ private fun ApiResponse.toScenarioRun(): ScenarioRun =
                     channelReservationId = request.get("channelReservationId").stringValue(),
                     httpStatus = request.get("httpStatus").intValue(),
                     response = request.get("response"),
+                    path = request.get("path").stringValue(),
+                    inventoryVersion = request.get("inventoryVersion")?.longValue(),
+                    startedMs = request.get("startedMs").doubleValue(),
+                    finishedMs = request.get("finishedMs").doubleValue(),
                 )
             },
+        concurrent = body.get("concurrent").booleanValue(),
+        before = body.get("before")?.toLedgerRow(),
+        after = body.get("after")?.toLedgerRow(),
     )
+
+private fun JsonNode.toLedgerRow(): Pair<Int, Long>? =
+    takeUnless { it.isNull }?.let { it.get("sold").intValue() to it.get("version").longValue() }
 
 /** The elements of an array node, or none when the field is missing. */
 private fun JsonNode?.elements(): List<JsonNode> = this?.let { node -> List(node.size()) { node.get(it) } }.orEmpty()
