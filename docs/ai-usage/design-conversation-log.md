@@ -7,7 +7,7 @@
   - 설계 보조 AI: claude.ai의 Claude, Opus 5.5
   - 설계 리뷰어: 별도 Claude 세션, Fable 5.2
   - 저장소 리뷰어: ChatGPT, Astra 6.2. 구현 착수 전 저장소 전체를 리뷰함
-  - 구현 보조 AI: Claude Code, Opus 5.5
+  - 구현 보조 AI: Claude Code, Fable 5.2
   - 구현 착수 전 문서 리뷰어: Codex, `gpt-6.2-astra`. 규칙, 시나리오, 작업 정의를 리뷰함
 - **기록 방식**
   - 대화 원문이 아니라 요지입니다. 작성자 발화와 AI 답변 모두 요약했습니다.
