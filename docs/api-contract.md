@@ -102,7 +102,7 @@ POST /api/v1/channels/{channelCode}/reservations
 | 기존 `CONFIRMED`, 다른 해시 | 409 `PAYLOAD_MISMATCH` | 409 `PAYLOAD_MISMATCH` |
 | 기존 `CANCELLED` 또는 `CANCELLED_BEFORE_CREATE` | `REJECTED` / `ALREADY_CANCELLED` (해시 비교 안 함) | 같음 |
 
-통보형 응답은 오버부킹 여부와 관계없이 `CONFIRMED`입니다. 설계 문서의 "통보형은 항상 수신 확인"을 이 값으로 표현합니다. 단, 이미 취소된 키는 상태 기반 판단이므로 두 유형 모두 `ALREADY_CANCELLED`입니다.
+통보형 응답은 오버부킹 여부와 관계없이 `CONFIRMED`입니다. 설계 문서의 "통보형 신규 예약은 재고 부족이나 미개방 날짜가 있어도 접수"를 이 값으로 표현합니다. 단, 이미 취소된 키는 상태 기반 판단이므로 두 유형 모두 `ALREADY_CANCELLED`입니다.
 
 ### 예시
 
@@ -272,6 +272,7 @@ Outbox 이벤트 유형은 `OVERBOOKING_DETECTED`이고, 통보형 예약 1건�
 - `p50Ms`, `p95Ms`, `maxMs`는 끝난 표본의 밀리초이고 소수 첫째 자리로 반올림합니다. 백분위는 PostgreSQL `percentile_cont`(선형 보간)입니다. 끝난 표본이 없으면 세 필드를 뺍니다.
 - `INVENTORY_NOT_OPEN` 날짜는 막을 재고 행이 없으므로 차단 지연 표본이 아닙니다.
 - 한계: 초과 뒤 다른 예약이 취소되어 잔여가 생기면, 그 사이의 잔여 0 스냅샷이 대체(`SUPERSEDED`)되어 채널이 잔여 0을 한 번도 받지 못할 수 있습니다. 이때 초과는 취소로 풀렸지만 그 표본은 `pending`으로 남고, 지연 백분위에서 빠집니다. 화면의 채널 차단 상태도 "대기"로 보입니다. 해소된 표본을 따로 세는 일은 하지 않습니다.
+- 한계: 감지 지연의 두 끝은 서로 다른 시계입니다. 수신 시각은 요청이 앱에 들어온 순간의 앱 시계이고, 감지 시각은 DB의 `clock_timestamp()`입니다. 앱과 DB의 시계가 다르면 그 차이가 지연에 그대로 섞이고, 차이가 음수여도 보정하지 않습니다. 차단 지연은 감지 시각과 전달 시각이 모두 DB 시계라 해당하지 않습니다.
 
 ### 운영 화면의 알림
 
