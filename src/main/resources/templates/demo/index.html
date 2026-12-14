@@ -400,7 +400,7 @@
           <p class="timing-note" th:if="${view.run.concurrent and view.finishedInTurn}"
              th:text="'응답 시간 ' + ${view.fastestMs} + ' ~ ' + ${view.slowestMs} + ' ms. 응답이 하나씩 차례로 돌아왔습니다. 같은 재고 행의 잠금을 오래 기다린 요청일수록 늦게 끝났습니다.'">응답 시간</p>
           <p class="timing-note" th:if="${view.run.concurrent and !view.finishedInTurn}"
-             th:text="'응답 시간 ' + ${view.fastestMs} + ' ~ ' + ${view.slowestMs} + ' ms. 잠금을 쥐고 있는 시간이 짧아 응답이 거의 동시에 돌아왔습니다. 그림의 순서는 재고 버전으로 확인한 실제 잠금 순서이고, 보기 쉽게 느리게 재생했습니다.'">응답 시간</p>
+             th:text="'응답 시간 ' + ${view.fastestMs} + ' ~ ' + ${view.slowestMs} + ' ms. 잠금을 쥐고 있는 시간이 짧아 응답이 거의 동시에 돌아왔습니다. 그림에서 재고를 바꾼 요청은 재고 버전으로 확인한 처리 순서이고, 거절된 요청은 응답이 끝난 순서입니다. 보기 쉽게 느리게 재생했습니다.'">응답 시간</p>
           <p class="timing-note" th:unless="${view.run.concurrent}"
              th:text="'요청을 하나씩 순서대로 보냈습니다. 가장 오래 걸린 요청은 ' + ${view.slowestMs} + ' ms입니다.'">응답 시간</p>
           </details>
@@ -415,7 +415,7 @@
       <summary>운영 화면 전체 보기(재고 격자와 알림)</summary>
       <iframe id="ops" src="/ops" title="전체 재고와 운영 알림" loading="lazy"></iframe>
     </details>
-    <p class="footnote">새 날짜가 필요한 시나리오는 실행할 때마다 다른 숙박일을 씁니다. 준비된 14일을 모두 쓰면 앱을 다시 시작하세요.</p>
+    <p class="footnote">새 날짜가 필요한 시나리오는 실행할 때마다 다른 숙박일을 씁니다. 준비된 14일을 모두 쓰면, docker compose로 띄웠을 때는 <code>docker compose down -v</code>로 데이터를 지운 뒤 다시 띄우고, <code>mise run dev</code>로 띄웠을 때는 앱을 다시 시작하세요.</p>
 </main>
 
 <script>
@@ -548,9 +548,9 @@
         await wait(1100); if (mine !== generation) return;
         const queue = lockOrder(requests);
         queue.forEach((r, i) => moveTo(r.token, 300, 60 + i * (200 / Math.max(queue.length - 1, 1))));
-        $('flow-queue-label').textContent = '잠금 대기';
-        setLock(queue.length + '건 대기 중', true);
-        caption('<strong>' + queue.length + '건</strong>이 같은 재고 행(GN-DLX-DBL, ' + data.stayDate + ')의 잠금을 기다리며 줄을 섭니다. <strong>이 행이 병목</strong>이라 한 번에 한 요청씩만 처리됩니다.');
+        $('flow-queue-label').textContent = '처리 흐름 예시';
+        setLock(queue.length + '건 요청', true);
+        caption('<strong>' + queue.length + '건</strong>이 같은 재고 행(GN-DLX-DBL, ' + data.stayDate + ')을 갱신하려 합니다. <strong>이 행이 병목</strong>이라 한 번에 한 요청씩만 처리됩니다. 줄은 처리 흐름을 보여 주는 예시이고, 실제 잠금 대기 수는 부하 테스트(L1B)에서 쟀습니다.');
         await wait(1600); if (mine !== generation) return;
         for (const r of queue) {
           if (!(await passInventory(r, state, counts, mine))) return;

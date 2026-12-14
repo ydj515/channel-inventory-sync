@@ -3,7 +3,8 @@ services:
     image: ${POSTGRES_IMAGE:-postgres:17.9-alpine}
     ports:
       # Uncommon host port, so that a PostgreSQL already running on this machine does not block the start.
-      - "${POSTGRES_PORT:-25432}:5432"
+      # Bound to this machine only, like the app: the credentials below are local defaults.
+      - "127.0.0.1:${POSTGRES_PORT:-25432}:5432"
     environment:
       # Local development defaults only; not used outside this machine.
       POSTGRES_DB: ${POSTGRES_DB:-reservation}

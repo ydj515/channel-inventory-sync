@@ -44,8 +44,11 @@ private const val HTTP_OK = 200
 private const val CANCELLED_BEFORE_CREATE = "CANCELLED_BEFORE_CREATE"
 private const val NANOS_PER_MILLI = 1_000_000.0
 
+// The seed only inserts missing rows, so restarting on the same day reopens nothing while the data stays:
+// docker compose keeps it in a volume, mise run dev throws it away on exit.
 private const val RESTART_MESSAGE =
-    "쓸 수 있는 날짜를 모두 사용했습니다. 앱을 다시 시작하면 빈 DB에 14일치 재고가 새로 열립니다(mise run dev)."
+    "쓸 수 있는 날짜를 모두 사용했습니다. mise run dev는 앱을 다시 시작하면 14일치 재고가 새로 열립니다. " +
+        "docker compose는 데이터가 볼륨에 남으므로 docker compose down -v로 지운 뒤 다시 시작하세요."
 
 /**
  * The scenario console of task 08: acts as the channels and sends real requests to the reservation API,
