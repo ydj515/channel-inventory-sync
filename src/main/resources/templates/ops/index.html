@@ -114,7 +114,7 @@
         <span>후보 객실이 모자란 곳</span><b th:text="|${summary.staysShortOfCandidates}곳|">0곳</b>
       </div>
       <div class="kpi" th:classappend="${#lists.isEmpty(summary.pendingChannels)} ? 'ok' : 'warn'">
-        <span>판매 중지를 기다리는 채널</span>
+        <span>잔여 0 전달을 기다리는 채널</span>
         <b class="text" th:text="${#lists.isEmpty(summary.pendingChannels)} ? '없음' : ${#strings.listJoin(summary.pendingChannels, ', ')}">없음</b>
       </div>
     </div>
@@ -141,9 +141,9 @@
               <span class="tag" th:classappend="${group.needed > 0} ? 'over' : 'done'"
                     th:text="${group.needed > 0} ? |초과 ${group.needed}건| : '모두 취소됨'">초과 3건</span>
               <span class="tag muted" th:if="${group.needed > 0 and group.notOpen}">재고 미개방 날짜 포함</span>
-              <span class="tag ok" th:if="${group.needed > 0 and !group.notOpen and #lists.isEmpty(group.pendingChannels)}">모든 채널 판매 중지</span>
+              <span class="tag ok" th:if="${group.needed > 0 and !group.notOpen and #lists.isEmpty(group.pendingChannels)}">모든 채널에 잔여 0 전달 완료</span>
               <span class="tag wait" th:if="${group.needed > 0 and !#lists.isEmpty(group.pendingChannels)}"
-                    th:text="|판매 중지 대기: ${#strings.listJoin(group.pendingChannels, ', ')}|"></span>
+                    th:text="|잔여 0 전달 대기: ${#strings.listJoin(group.pendingChannels, ', ')}|"></span>
               <span class="target" th:if="${group.needed > 0}" th:classappend="${group.covered} ? 'covered' : 'short'">
                 재배정 후보
                 <th:block th:if="${#lists.isEmpty(group.candidates)}">없음</th:block>
@@ -175,10 +175,10 @@
         <tr class="evidence-row">
           <td colspan="5">
             <details>
-              <summary>감지 기록과 채널별 판매 중지 보기</summary>
+              <summary>감지 기록과 채널별 잔여 0 전달 보기</summary>
               <table>
                 <thead>
-                <tr><th>예약번호</th><th>숙박일</th><th>사유</th><th>감지 당시 초과</th><th>채널 판매 중지</th></tr>
+                <tr><th>예약번호</th><th>숙박일</th><th>사유</th><th>감지 당시 초과</th><th>채널 잔여 0 전달</th></tr>
                 </thead>
                 <tbody>
                 <th:block th:each="alert : ${group.open}">
@@ -191,7 +191,7 @@
                       <span th:if="${#lists.isEmpty(date.channels)}">해당 없음</span>
                       <span th:each="sync : ${date.channels}"
                             th:class="${sync.state.name() == 'BLOCKED'} ? 'blocked' : 'pending'"
-                            th:text="${sync.channelCode} + (${sync.state.name() == 'BLOCKED'} ? ' 중지 ' : ' 대기 ')">DIRECT 중지</span>
+                            th:text="${sync.channelCode} + (${sync.state.name() == 'BLOCKED'} ? ' 전달 완료 ' : ' 대기 ')">DIRECT 전달 완료</span>
                     </td>
                   </tr>
                 </th:block>
@@ -254,7 +254,7 @@
         <p class="note" th:if="${d.p50Ms == null}">끝난 표본이 없습니다.</p>
       </div>
       <div th:with="b=${metrics.blocking}">
-        <span class="note">차단 지연 (초과 감지 → 모든 채널에 남은 방 0 전달)</span>
+        <span class="note">차단 지연 (초과 감지 → 모든 채널에 잔여 0 전달)</span>
         <p>표본 <strong th:text="${b.samples}">0</strong>건, 대기 <strong th:text="${b.pending}">0</strong>건
           <th:block th:if="${b.p50Ms != null}">· p50 <strong th:text="${b.p50Ms} + ' ms'">-</strong>
             · p95 <strong th:text="${b.p95Ms} + ' ms'">-</strong> · 최대 <strong th:text="${b.maxMs} + ' ms'">-</strong></th:block>
